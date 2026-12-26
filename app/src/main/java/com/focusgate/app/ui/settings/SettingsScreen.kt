@@ -432,6 +432,11 @@ fun SettingsScreen(
                             color = if (ignoringBattery) FocusColors.Emerald else FocusColors.Amber
                         )
                     }
+                    Text(
+                        text = "Keep-alive service is active silently so swiping FocusGate from Recents won't stop it. On Xiaomi/HyperOS, OPPO/Realme, OnePlus, or Vivo, also lock FocusGate in Recents and enable Autostart in App Info.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FocusColors.TextMuted
+                    )
 
                     Text("Extra browser package names (optional)", style = MaterialTheme.typography.labelSmall, color = FocusColors.TextMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

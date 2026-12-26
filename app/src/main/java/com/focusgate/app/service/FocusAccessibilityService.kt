@@ -134,6 +134,11 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         registerReceiver(screenReceiver, filter)
 
+        // Start silent sticky foreground service so swiping FocusGate from Recents won't kill it
+        FocusGuardKeepAliveService.startIfEnabled(this)
+
+        // Reconcile immediately in case the service restarted while already inside a limited app/browser
+        foregroundPackage = findTopApplicationPackage()
         refreshRulesCache(refreshBrowsers = false)
     }
 
@@ -225,6 +230,9 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         GatekeeperNotificationHelper.clearTimerNotification(this)
         ServiceStateHolder.detachService()
+        if (!UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+            FocusGuardKeepAliveService.stop(this)
+        }
         super.onDestroy()
     }
 

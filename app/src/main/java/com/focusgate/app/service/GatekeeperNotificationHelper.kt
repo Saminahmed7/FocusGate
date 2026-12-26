@@ -13,12 +13,14 @@ import com.focusgate.app.MainActivity
 
 object GatekeeperNotificationHelper {
     const val CHANNEL_TIMER = "focusgate_timer"
+    const val CHANNEL_KEEPALIVE = "focusgate_keepalive"
     const val NOTIFICATION_ID_TIMER = 4201
+    const val NOTIFICATION_ID_KEEPALIVE = 4200
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
+            val timerChannel = NotificationChannel(
                 CHANNEL_TIMER,
                 "Active Limit Countdown",
                 NotificationManager.IMPORTANCE_LOW
@@ -28,8 +30,44 @@ object GatekeeperNotificationHelper {
                 enableLights(false)
                 enableVibration(false)
             }
-            nm.createNotificationChannel(channel)
+            val keepAliveChannel = NotificationChannel(
+                CHANNEL_KEEPALIVE,
+                "Background Guard Status",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Silent minimal notification that keeps FocusGate active after swiping it from Recents."
+                setShowBadge(false)
+                enableLights(false)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
+            nm.createNotificationChannel(timerChannel)
+            nm.createNotificationChannel(keepAliveChannel)
         }
+    }
+
+    fun buildKeepAliveNotification(context: Context): Notification {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_KEEPALIVE)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("FocusGate Guard active")
+            .setContentText("Running silently in background · tap to open")
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentIntent(pi)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
     }
 
     fun showOrUpdateTimerNotification(

@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 class FocusBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as? FocusGateApp ?: return
+        FocusGuardKeepAliveService.startIfEnabled(context)
         app.applicationScope.launch {
             app.repository.ensureDayRollover()
         }

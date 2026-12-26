@@ -38,6 +38,7 @@ import com.focusgate.app.data.model.FocusRule
 import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.usage.DomainNormalizer
 import com.focusgate.app.data.usage.UsageDiscoveryManager
+import com.focusgate.app.service.FocusGuardKeepAliveService
 import com.focusgate.app.service.ServiceStateHolder
 import com.focusgate.app.ui.components.LimitPickerDialog
 import com.focusgate.app.ui.components.PinPromptDialog
@@ -110,6 +111,9 @@ private fun FocusGateRoot(app: FocusGateApp) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 usageAccessGranted = UsageDiscoveryManager.isUsageAccessGranted(context)
                 a11yGranted = UsageDiscoveryManager.isAccessibilityEnabled(context)
+                if (a11yGranted) {
+                    FocusGuardKeepAliveService.startIfEnabled(context)
+                }
                 scope.launch {
                     app.repository.ensureDayRollover()
                     if (usageAccessGranted) {
