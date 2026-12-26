@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FocusGate</string>
+    <string name="accessibility_service_label">FocusGate Focus &amp; Browser Guard</string>
+    <string name="accessibility_service_description">Monitors the active app and browser address bar locally on your device to track daily limits per app and per website, display the live remaining-time timer beside your clock, and ask the AI Gatekeeper when a limit ends. No browsing history is ever uploaded.</string>
+</resources>
