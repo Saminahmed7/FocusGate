@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import com.focusgate.app.FocusGateApp
 import com.focusgate.app.data.usage.UsageDiscoveryManager
 
 /**
@@ -26,7 +27,8 @@ class FocusGuardKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+        val enabled = (application as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
+        if (!enabled || !UsageDiscoveryManager.isAccessibilityEnabled(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -52,7 +54,8 @@ class FocusGuardKeepAliveService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // On OEM ROMs (Xiaomi/OPPO/Realme/Vivo/Samsung) that kill the task on swipe-away,
         // schedule a quick restart so Accessibility Guard & timers stay active.
-        if (UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+        val enabled = (application as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
+        if (enabled && UsageDiscoveryManager.isAccessibilityEnabled(this)) {
             runCatching {
                 val restartIntent = Intent(applicationContext, FocusGuardKeepAliveService::class.java)
                 val pi = PendingIntent.getService(
@@ -79,7 +82,8 @@ class FocusGuardKeepAliveService : Service() {
 
     companion object {
         fun startIfEnabled(context: Context) {
-            if (!UsageDiscoveryManager.isAccessibilityEnabled(context)) return
+            val enabled = (context.applicationContext as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
+            if (!enabled || !UsageDiscoveryManager.isAccessibilityEnabled(context)) return
             val intent = Intent(context, FocusGuardKeepAliveService::class.java)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -46,6 +46,7 @@ class AppPreferences(context: Context) {
             timerOpacity = prefs.getFloat(KEY_TIMER_OPACITY, 0.96f),
             timerShowBgPill = prefs.getBoolean(KEY_TIMER_BG_PILL, true),
             ongoingNotificationEnabled = prefs.getBoolean(KEY_ONGOING_NOTIF, true),
+            keepAliveServiceEnabled = prefs.getBoolean(KEY_KEEPALIVE_ENABLED, true),
             extraBrowserPackages = extraBrowsers,
             lastResetDateKey = prefs.getString(KEY_LAST_RESET_DATE, "") ?: "",
             updateRepo = prefs.getString(KEY_UPDATE_REPO, "Saminahmed7/FocusGate") ?: "Saminahmed7/FocusGate",
@@ -78,6 +79,7 @@ class AppPreferences(context: Context) {
             putFloat(KEY_TIMER_OPACITY, next.timerOpacity.coerceIn(0.35f, 1f))
             putBoolean(KEY_TIMER_BG_PILL, next.timerShowBgPill)
             putBoolean(KEY_ONGOING_NOTIF, next.ongoingNotificationEnabled)
+            putBoolean(KEY_KEEPALIVE_ENABLED, next.keepAliveServiceEnabled)
             putStringSet(KEY_EXTRA_BROWSERS, next.extraBrowserPackages)
             putString(KEY_LAST_RESET_DATE, next.lastResetDateKey)
             putString(KEY_UPDATE_REPO, next.updateRepo.trim().ifBlank { "Saminahmed7/FocusGate" })
@@ -124,6 +126,7 @@ class AppPreferences(context: Context) {
         private const val KEY_TIMER_OPACITY = "timer_opacity"
         private const val KEY_TIMER_BG_PILL = "timer_bg_pill"
         private const val KEY_ONGOING_NOTIF = "ongoing_notif"
+        private const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
         private const val KEY_EXTRA_BROWSERS = "extra_browsers"
         private const val KEY_LAST_RESET_DATE = "last_reset_date"
         private const val KEY_UPDATE_REPO = "update_repo"

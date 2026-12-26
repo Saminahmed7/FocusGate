@@ -113,6 +113,7 @@ data class FocusSettings(
     val timerOpacity: Float = 0.96f,
     val timerShowBgPill: Boolean = true,
     val ongoingNotificationEnabled: Boolean = true,
+    val keepAliveServiceEnabled: Boolean = true,
     val extraBrowserPackages: Set<String> = emptySet(),
     val lastResetDateKey: String = "",
     val updateRepo: String = "Saminahmed7/FocusGate",

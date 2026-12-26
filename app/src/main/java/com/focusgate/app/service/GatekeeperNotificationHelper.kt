@@ -65,6 +65,7 @@ object GatekeeperNotificationHelper {
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .setContentIntent(pi)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()

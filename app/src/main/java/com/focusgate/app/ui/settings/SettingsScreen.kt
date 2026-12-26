@@ -52,6 +52,8 @@ import com.focusgate.app.ai.GateRequestType
 import com.focusgate.app.data.model.AiProvider
 import com.focusgate.app.data.model.FocusSettings
 import com.focusgate.app.data.model.StrictnessLevel
+import com.focusgate.app.service.FocusGuardKeepAliveService
+import com.focusgate.app.service.GatekeeperNotificationHelper
 import com.focusgate.app.service.ServiceStateHolder
 import com.focusgate.app.ui.components.FocusSectionHeader
 import com.focusgate.app.ui.components.OutlinedActionButton
@@ -432,8 +434,40 @@ fun SettingsScreen(
                             color = if (ignoringBattery) FocusColors.Emerald else FocusColors.Amber
                         )
                     }
+                    ToggleRow(
+                        title = "Keep-alive background service",
+                        subtitle = "Keeps FocusGate alive if swiped from Recents. You can hide its notification channel below without stopping protection.",
+                        checked = settings.keepAliveServiceEnabled,
+                        onCheckedChange = { enabled ->
+                            app.preferences.update { it.copy(keepAliveServiceEnabled = enabled) }
+                            if (enabled) {
+                                FocusGuardKeepAliveService.startIfEnabled(context)
+                            } else {
+                                FocusGuardKeepAliveService.stop(context)
+                            }
+                        }
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    putExtra(Settings.EXTRA_CHANNEL_ID, GatekeeperNotificationHelper.CHANNEL_KEEPALIVE)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FocusColors.Sky.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            "Hide \"FocusGate Guard active\" notification",
+                            color = FocusColors.Sky
+                        )
+                    }
                     Text(
-                        text = "Keep-alive service is active silently so swiping FocusGate from Recents won't stop it. On Xiaomi/HyperOS, OPPO/Realme, OnePlus, or Vivo, also lock FocusGate in Recents and enable Autostart in App Info.",
+                        text = "Tip: Turning off just the \"Background Guard Status\" channel hides the pill completely while keeping swipe-away protection active. On Xiaomi/HyperOS, OPPO/Realme, OnePlus, or Vivo, also lock FocusGate in Recents and enable Autostart.",
                         style = MaterialTheme.typography.labelSmall,
                         color = FocusColors.TextMuted
                     )
