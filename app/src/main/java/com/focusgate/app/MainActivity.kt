@@ -289,6 +289,7 @@ private fun FocusGateRoot(app: FocusGateApp) {
                 composable(MainTab.SETTINGS.route) {
                     SettingsScreen(
                         app = app,
+                        rules = rules,
                         settings = settings,
                         requirePinIfSet = ::runWithPinCheck,
                         onSetupOrChangePin = { showSetPinDialog = true },

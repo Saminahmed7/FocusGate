@@ -65,6 +65,8 @@ class FocusGuardKeepAliveService : Service() {
     private var lastFlushMs = 0L
     private var lastGateTargetId: String? = null
     private var lastGateLaunchMs = 0L
+    private var leftBankAppSinceMs = 0L
+    private var resumeNotifPosted = false
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -170,6 +172,11 @@ class FocusGuardKeepAliveService : Service() {
                     flushUnsavedNow()
                     fallbackOverlay?.hide()
                     currentFallbackPkg = null
+                    leftBankAppSinceMs = 0L
+                    if (resumeNotifPosted) {
+                        resumeNotifPosted = false
+                        GatekeeperNotificationHelper.clearResumeGuardNotification(this@FocusGuardKeepAliveService)
+                    }
                     delay(3000L)
                     lastTickMs = System.currentTimeMillis()
                     continue
@@ -220,6 +227,41 @@ class FocusGuardKeepAliveService : Service() {
         }
 
         val pkg = currentFallbackPkg ?: return
+
+        // Auto-resume Full Guard (Accessibility) once the user EXITS their banking app!
+        val settings = app.preferences.current
+        if (!settings.pausedForBankingPkg.isNullOrBlank()) {
+            val stillInBankOrAuth = pkg in settings.bankingPackages ||
+                pkg.lowercase().contains("biometric") ||
+                pkg.lowercase().contains("permissioncontroller") ||
+                pkg == "com.google.android.gms"
+            if (stillInBankOrAuth) {
+                leftBankAppSinceMs = 0L
+                fallbackOverlay?.hide()
+                return
+            }
+            if (leftBankAppSinceMs == 0L) {
+                leftBankAppSinceMs = now
+                return
+            }
+            // Wait ~1.5s after leaving the bank app before restoring Accessibility cleanly
+            if (now - leftBankAppSinceMs >= 1_500L) {
+                if (UsageDiscoveryManager.hasWriteSecureSettings(this)) {
+                    val resumed = UsageDiscoveryManager.setOwnAccessibilityEnabled(this, true)
+                    if (resumed) {
+                        app.preferences.update { it.copy(pausedForBankingPkg = null) }
+                        GatekeeperNotificationHelper.clearResumeGuardNotification(this)
+                        resumeNotifPosted = false
+                        leftBankAppSinceMs = 0L
+                        return
+                    }
+                } else if (!resumeNotifPosted) {
+                    resumeNotifPosted = true
+                    GatekeeperNotificationHelper.showResumeGuardNotification(this)
+                }
+            }
+        }
+
         if (pkg == packageName || isHomeLauncher(pkg)) {
             fallbackOverlay?.hide()
             ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
@@ -259,7 +301,7 @@ class FocusGuardKeepAliveService : Service() {
             remainingDaily.coerceAtLeast(0)
         }
 
-        val settings = app.preferences.current
+        val activeSettings = app.preferences.current
         if (isOnPass || remainingDaily > 0) {
             ServiceStateHolder.updateActiveSession(
                 ActiveSessionStatus(
@@ -272,8 +314,8 @@ class FocusGuardKeepAliveService : Service() {
                     dailyLimitSeconds = rule.dailyLimitSeconds
                 )
             )
-            if (settings.timerOverlayEnabled && UsageDiscoveryManager.canDrawOverlays(this)) {
-                fallbackOverlay?.showOrUpdate(displayRemaining, isOnPass, settings, isPreview = false)
+            if (activeSettings.timerOverlayEnabled && UsageDiscoveryManager.canDrawOverlays(this)) {
+                fallbackOverlay?.showOrUpdate(displayRemaining, isOnPass, activeSettings, isPreview = false)
             } else {
                 fallbackOverlay?.hide()
             }

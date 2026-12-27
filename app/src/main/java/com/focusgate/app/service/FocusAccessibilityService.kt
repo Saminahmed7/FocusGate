@@ -136,6 +136,10 @@ class FocusAccessibilityService : AccessibilityService() {
 
         // Start silent sticky foreground service so swiping FocusGate from Recents won't kill it
         FocusGuardKeepAliveService.startIfEnabled(this)
+        GatekeeperNotificationHelper.clearResumeGuardNotification(this)
+        if (app.preferences.current.pausedForBankingPkg != null) {
+            app.preferences.update { it.copy(pausedForBankingPkg = null) }
+        }
 
         // Reconcile immediately in case the service restarted while already inside a limited app/browser
         foregroundPackage = findTopApplicationPackage()
@@ -193,6 +197,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val topAppPkg = findTopApplicationPackage()
         if (topAppPkg != null && topAppPkg != pkg && topAppPkg == foregroundPackage && pkg != packageName) {
             return
+        }
+
+        // Auto-pause Accessibility cleanly when opening a designated banking app
+        // (never allowed if the package is marked LIMITED, preventing loopholes).
+        val settings = app.preferences.current
+        if (settings.autoPauseForBanking && pkg in settings.bankingPackages) {
+            val rule = rulesCache[FocusRule.appId(pkg)]
+            if (rule == null || rule.status != PolicyStatus.LIMITED) {
+                app.preferences.update { it.copy(pausedForBankingPkg = pkg) }
+                FocusGuardKeepAliveService.startIfEnabled(this)
+                pauseForBanking()
+                return
+            }
         }
 
         if (pkg != foregroundPackage) {
@@ -285,9 +302,12 @@ class FocusAccessibilityService : AccessibilityService() {
     fun pauseForBanking() {
         flushAllUnsavedUsage()
         hideIndicators()
-        // Official Android API 24+ method to cleanly turn off this AccessibilityService
-        // so banking apps open normally while FocusGuardKeepAliveService takes over app limits.
-        disableSelf()
+        // Official Android API: cleanly disables ONLY FocusGate's own AccessibilityService
+        // so banking apps run with zero accessibility services active.
+        val disabledViaSecure = UsageDiscoveryManager.setOwnAccessibilityEnabled(this, false)
+        if (!disabledViaSecure) {
+            disableSelf()
+        }
     }
 
     fun openBrowserTabSwitcher(browserPackage: String?) {

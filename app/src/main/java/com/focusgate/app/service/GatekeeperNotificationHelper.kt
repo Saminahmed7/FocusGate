@@ -18,6 +18,7 @@ object GatekeeperNotificationHelper {
     const val NOTIFICATION_ID_TIMER = 4201
     const val NOTIFICATION_ID_KEEPALIVE = 4200
     const val NOTIFICATION_ID_ALERT = 4202
+    const val NOTIFICATION_ID_RESUME = 4204
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -83,6 +84,33 @@ object GatekeeperNotificationHelper {
             .setContentIntent(pi)
             .build()
         runCatching { nm.notify(NOTIFICATION_ID_ALERT, n) }
+    }
+
+    fun showResumeGuardNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            4205,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("Done banking? Resume Browser Guard")
+            .setContentText("Tap to turn FocusGate Accessibility back on.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(NOTIFICATION_ID_RESUME, n) }
+    }
+
+    fun clearResumeGuardNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { nm.cancel(NOTIFICATION_ID_RESUME) }
     }
 
     fun buildKeepAliveNotification(context: Context): Notification {

@@ -26,6 +26,7 @@ class AppPreferences(context: Context) {
         val strictnessName = prefs.getString(KEY_STRICTNESS, StrictnessLevel.FIRM.name)
         val strictness = runCatching { StrictnessLevel.valueOf(strictnessName ?: "") }.getOrDefault(StrictnessLevel.FIRM)
         val extraBrowsers = prefs.getStringSet(KEY_EXTRA_BROWSERS, emptySet())?.toSet() ?: emptySet()
+        val bankingPkgs = prefs.getStringSet(KEY_BANKING_PACKAGES, emptySet())?.toSet() ?: emptySet()
 
         return FocusSettings(
             onboardingComplete = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false),
@@ -48,6 +49,9 @@ class AppPreferences(context: Context) {
             ongoingNotificationEnabled = prefs.getBoolean(KEY_ONGOING_NOTIF, false),
             keepAliveServiceEnabled = prefs.getBoolean(KEY_KEEPALIVE_ENABLED, true),
             extraBrowserPackages = extraBrowsers,
+            bankingPackages = bankingPkgs,
+            autoPauseForBanking = prefs.getBoolean(KEY_AUTO_PAUSE_BANKING, true),
+            pausedForBankingPkg = prefs.getString(KEY_PAUSED_BANKING_PKG, null),
             lastResetDateKey = prefs.getString(KEY_LAST_RESET_DATE, "") ?: "",
             updateRepo = prefs.getString(KEY_UPDATE_REPO, "Saminahmed7/FocusGate") ?: "Saminahmed7/FocusGate",
             updateGithubToken = KeystoreCipher.decrypt(prefs.getString(KEY_UPDATE_TOKEN, ""))
@@ -81,6 +85,13 @@ class AppPreferences(context: Context) {
             putBoolean(KEY_ONGOING_NOTIF, next.ongoingNotificationEnabled)
             putBoolean(KEY_KEEPALIVE_ENABLED, next.keepAliveServiceEnabled)
             putStringSet(KEY_EXTRA_BROWSERS, next.extraBrowserPackages)
+            putStringSet(KEY_BANKING_PACKAGES, next.bankingPackages)
+            putBoolean(KEY_AUTO_PAUSE_BANKING, next.autoPauseForBanking)
+            if (next.pausedForBankingPkg.isNullOrBlank()) {
+                remove(KEY_PAUSED_BANKING_PKG)
+            } else {
+                putString(KEY_PAUSED_BANKING_PKG, next.pausedForBankingPkg)
+            }
             putString(KEY_LAST_RESET_DATE, next.lastResetDateKey)
             putString(KEY_UPDATE_REPO, next.updateRepo.trim().ifBlank { "Saminahmed7/FocusGate" })
             if (next.updateGithubToken != _settings.value.updateGithubToken) {
@@ -128,6 +139,9 @@ class AppPreferences(context: Context) {
         private const val KEY_ONGOING_NOTIF = "ongoing_notif_v2"
         private const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
         private const val KEY_EXTRA_BROWSERS = "extra_browsers"
+        private const val KEY_BANKING_PACKAGES = "banking_packages"
+        private const val KEY_AUTO_PAUSE_BANKING = "auto_pause_banking"
+        private const val KEY_PAUSED_BANKING_PKG = "paused_banking_pkg"
         private const val KEY_LAST_RESET_DATE = "last_reset_date"
         private const val KEY_UPDATE_REPO = "update_repo"
         private const val KEY_UPDATE_TOKEN = "update_github_token"

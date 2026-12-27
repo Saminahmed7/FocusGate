@@ -115,6 +115,9 @@ data class FocusSettings(
     val ongoingNotificationEnabled: Boolean = false,
     val keepAliveServiceEnabled: Boolean = true,
     val extraBrowserPackages: Set<String> = emptySet(),
+    val bankingPackages: Set<String> = emptySet(),
+    val autoPauseForBanking: Boolean = true,
+    val pausedForBankingPkg: String? = null,
     val lastResetDateKey: String = "",
     val updateRepo: String = "Saminahmed7/FocusGate",
     val updateGithubToken: String = ""

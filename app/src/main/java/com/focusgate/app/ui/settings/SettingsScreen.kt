@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +33,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -42,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.focusgate.app.BuildConfig
@@ -50,14 +55,18 @@ import com.focusgate.app.FocusGateApp
 import com.focusgate.app.GatekeeperActivity
 import com.focusgate.app.ai.GateRequestType
 import com.focusgate.app.data.model.AiProvider
+import com.focusgate.app.data.model.FocusRule
 import com.focusgate.app.data.model.FocusSettings
+import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.model.StrictnessLevel
+import com.focusgate.app.data.model.TargetType
 import com.focusgate.app.data.usage.UsageDiscoveryManager
 import com.focusgate.app.service.FocusGuardKeepAliveService
 import com.focusgate.app.service.GatekeeperNotificationHelper
 import com.focusgate.app.service.ServiceStateHolder
 import com.focusgate.app.ui.components.FocusSectionHeader
 import com.focusgate.app.ui.components.OutlinedActionButton
+import com.focusgate.app.ui.components.TargetIcon
 import com.focusgate.app.ui.theme.FocusColors
 import com.focusgate.app.update.AppUpdater
 import com.focusgate.app.update.DownloadResult
@@ -70,6 +79,7 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     app: FocusGateApp,
+    rules: List<FocusRule>,
     settings: FocusSettings,
     requirePinIfSet: (() -> Unit) -> Unit,
     onSetupOrChangePin: () -> Unit,
@@ -93,6 +103,8 @@ fun SettingsScreen(
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var updateStatusIsError by remember { mutableStateOf(false) }
     var showRepoConfig by remember { mutableStateOf(false) }
+    var showBankingPicker by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     val pm = remember { context.getSystemService(PowerManager::class.java) }
     val ignoringBattery = remember(pm) { pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false }
@@ -500,8 +512,68 @@ fun SettingsScreen(
                             color = if (overlayOk) FocusColors.Emerald else FocusColors.Sky
                         )
                     }
+                    val hasSecureSettings = UsageDiscoveryManager.hasWriteSecureSettings(context)
+                    ToggleRow(
+                        title = "Auto-pause Accessibility for banking apps",
+                        subtitle = "Genuinely turns Accessibility OFF when you open selected bank apps (keeps Brave Secure DNS + other VPNs working!) and auto-resumes right after you exit.",
+                        checked = settings.autoPauseForBanking,
+                        onCheckedChange = { enabled ->
+                            app.preferences.update { it.copy(autoPauseForBanking = enabled) }
+                        }
+                    )
+                    OutlinedButton(
+                        onClick = { showBankingPicker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FocusColors.Emerald.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            "Select Banking Apps (${settings.bankingPackages.size} selected)",
+                            color = FocusColors.Emerald
+                        )
+                    }
+                    Surface(
+                        color = if (hasSecureSettings) FocusColors.EmeraldDim else FocusColors.AmberDim,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasSecureSettings) FocusColors.Emerald.copy(alpha = 0.4f) else FocusColors.Amber.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (hasSecureSettings) {
+                                    "Auto-Resume ACTIVE · Full Guard turns back on automatically when you exit your bank app."
+                                } else {
+                                    "Optional 1-time ADB command for automatic re-enable (otherwise you get a 1-tap reminder notification after banking):"
+                                },
+                                color = if (hasSecureSettings) FocusColors.Emerald else FocusColors.Amber,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            if (!hasSecureSettings) {
+                                val cmd = "adb shell pm grant com.focusgate.app android.permission.WRITE_SECURE_SETTINGS"
+                                Text(
+                                    text = cmd,
+                                    color = FocusColors.TextPrimary,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(cmd))
+                                        android.widget.Toast.makeText(context, "Copied ADB command", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, FocusColors.Amber.copy(alpha = 0.5f))
+                                ) {
+                                    Text("Copy Command", color = FocusColors.Amber, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
                     Text(
-                        text = "Tip: Add the \"FocusGate\" tile to your Quick Settings shade for 1-tap switching between Full Guard and Bank-Safe Mode (banking apps work, app limits stay active).",
+                        text = "Tip: If an ultra-fast bank catches Accessibility on the very first splash frame, reopen it once after the instant pause or use the \"FocusGate\" Quick Settings tile. Limited apps can't be added to Banking Apps.",
                         style = MaterialTheme.typography.labelSmall,
                         color = FocusColors.TextMuted
                     )
@@ -766,6 +838,118 @@ fun SettingsScreen(
 
         item { Spacer(Modifier.height(16.dp)) }
     }
+
+    if (showBankingPicker) {
+        BankingAppsPickerDialog(
+            appRules = rules.filter { it.type == TargetType.APP && it.status != PolicyStatus.LIMITED }
+                .sortedBy { it.displayName.lowercase() },
+            selectedPackages = settings.bankingPackages,
+            onDismiss = { showBankingPicker = false },
+            onSave = { picked ->
+                app.preferences.update { it.copy(bankingPackages = picked) }
+                // Ensure selected banking apps stay Essential (never limited)
+                scope.launch {
+                    picked.forEach { pkg ->
+                        val rule = app.repository.getRuleById(FocusRule.appId(pkg))
+                        if (rule != null && rule.status == PolicyStatus.UNREVIEWED) {
+                            app.repository.setRulePolicy(rule.id, PolicyStatus.ESSENTIAL, 0)
+                        }
+                    }
+                    ServiceStateHolder.notifyRulesChanged()
+                }
+                showBankingPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun BankingAppsPickerDialog(
+    appRules: List<FocusRule>,
+    selectedPackages: Set<String>,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf(selectedPackages) }
+    val filtered = remember(appRules, search) {
+        if (search.isBlank()) appRules
+        else appRules.filter {
+            it.displayName.contains(search, ignoreCase = true) ||
+                it.identifier.contains(search, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FocusColors.Surface,
+        title = { Text("Select Banking Apps", color = FocusColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "FocusGate turns Accessibility completely OFF while these apps are open, and restores it afterward. Limited apps are hidden to prevent loopholes.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FocusColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search apps (e.g. bKash, Nagad, Bank)…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filtered.size) { idx ->
+                        val rule = filtered[idx]
+                        val checked = rule.identifier in draft
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    draft = if (checked) draft - rule.identifier else draft + rule.identifier
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TargetIcon(rule.identifier, rule.displayName, TargetType.APP, size = 32.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                Text(rule.displayName, color = FocusColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                                Text(rule.identifier, color = FocusColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isOn ->
+                                    draft = if (isOn) draft + rule.identifier else draft - rule.identifier
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(draft) },
+                colors = ButtonDefaults.buttonColors(containerColor = FocusColors.Emerald)
+            ) {
+                Text("Save (${draft.size})", color = Color(0xFF042218))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = FocusColors.TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable

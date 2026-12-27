@@ -107,6 +107,48 @@ object UsageDiscoveryManager {
         return Settings.canDrawOverlays(context)
     }
 
+    fun hasWriteSecureSettings(context: Context): Boolean {
+        return context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Enables or disables ONLY FocusGate's own AccessibilityService component while preserving
+     * any other enabled accessibility services. Requires WRITE_SECURE_SETTINGS granted once
+     * by the device owner via ADB.
+     */
+    fun setOwnAccessibilityEnabled(context: Context, enable: Boolean): Boolean {
+        if (!hasWriteSecureSettings(context)) return false
+        val component = "${context.packageName}/com.focusgate.app.service.FocusAccessibilityService"
+        val shortComponent = "${context.packageName}/.service.FocusAccessibilityService"
+        return runCatching {
+            val cr = context.contentResolver
+            val current = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                .orEmpty()
+                .split(':')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .filterNot {
+                    it.equals(component, ignoreCase = true) ||
+                        it.equals(shortComponent, ignoreCase = true)
+                }
+                .toMutableList()
+
+            if (enable) {
+                current.add(component)
+            }
+            Settings.Secure.putString(
+                cr,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                current.joinToString(":")
+            )
+            if (enable) {
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Queries UsageStatsManager events to detect the latest foreground app package
      * without requiring AccessibilityService (used in Bank-Safe Mode).
