@@ -112,7 +112,7 @@ data class FocusSettings(
     val timerFontSizeSp: Float = 11f,
     val timerOpacity: Float = 0.96f,
     val timerShowBgPill: Boolean = true,
-    val ongoingNotificationEnabled: Boolean = true,
+    val ongoingNotificationEnabled: Boolean = false,
     val keepAliveServiceEnabled: Boolean = true,
     val extraBrowserPackages: Set<String> = emptySet(),
     val lastResetDateKey: String = "",

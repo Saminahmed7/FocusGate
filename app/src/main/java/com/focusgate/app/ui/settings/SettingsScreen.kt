@@ -164,10 +164,13 @@ fun SettingsScreen(
                     )
                     ToggleRow(
                         title = "Ongoing shade countdown",
-                        subtitle = "Companion chronometer notification while actively using a limited target.",
+                        subtitle = "Optional notification-bar countdown (off by default to keep the top-left area clean behind your timer).",
                         checked = settings.ongoingNotificationEnabled,
                         onCheckedChange = { enabled ->
                             app.preferences.update { it.copy(ongoingNotificationEnabled = enabled) }
+                            if (!enabled) {
+                                GatekeeperNotificationHelper.clearTimerNotification(context)
+                            }
                         }
                     )
                 }

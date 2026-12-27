@@ -45,7 +45,7 @@ class AppPreferences(context: Context) {
             timerFontSizeSp = prefs.getFloat(KEY_TIMER_SIZE, 11f),
             timerOpacity = prefs.getFloat(KEY_TIMER_OPACITY, 0.96f),
             timerShowBgPill = prefs.getBoolean(KEY_TIMER_BG_PILL, true),
-            ongoingNotificationEnabled = prefs.getBoolean(KEY_ONGOING_NOTIF, true),
+            ongoingNotificationEnabled = prefs.getBoolean(KEY_ONGOING_NOTIF, false),
             keepAliveServiceEnabled = prefs.getBoolean(KEY_KEEPALIVE_ENABLED, true),
             extraBrowserPackages = extraBrowsers,
             lastResetDateKey = prefs.getString(KEY_LAST_RESET_DATE, "") ?: "",
@@ -125,7 +125,7 @@ class AppPreferences(context: Context) {
         private const val KEY_TIMER_SIZE = "timer_size_sp"
         private const val KEY_TIMER_OPACITY = "timer_opacity"
         private const val KEY_TIMER_BG_PILL = "timer_bg_pill"
-        private const val KEY_ONGOING_NOTIF = "ongoing_notif"
+        private const val KEY_ONGOING_NOTIF = "ongoing_notif_v2"
         private const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
         private const val KEY_EXTRA_BROWSERS = "extra_browsers"
         private const val KEY_LAST_RESET_DATE = "last_reset_date"
