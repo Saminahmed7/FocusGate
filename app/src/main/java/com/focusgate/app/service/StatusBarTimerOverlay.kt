@@ -10,14 +10,19 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.focusgate.app.data.model.FocusSettings
 
 /**
  * Draws a sleek, non-touchable remaining-time pill right inside the top-left status bar area
- * beside the system clock using TYPE_ACCESSIBILITY_OVERLAY (so it works across every app
- * and browser without blocking status-bar pulldowns or taps underneath).
+ * beside the system clock using TYPE_ACCESSIBILITY_OVERLAY.
+ *
+ * Strictly guarantees:
+ * - Never renders an empty pill (text state is always reset when a view is recreated).
+ * - Never leaks orphan windows (tracks and removes all attached instances with View.GONE first).
+ * - Never pops back up on the home screen after hide() due to queued main-thread posts.
  */
 class StatusBarTimerOverlay(
     private val context: Context
@@ -26,7 +31,11 @@ class StatusBarTimerOverlay(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pillView: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var isAdded = false
+    private val trackedViews = mutableListOf<View>()
+
+    @Volatile
+    private var shouldBeVisible = false
+
     private var lastText = ""
     private var lastBgColor = 0
     private var lastTextColor = 0
@@ -40,11 +49,32 @@ class StatusBarTimerOverlay(
         settings: FocusSettings,
         isPreview: Boolean = false
     ) {
+        if (!settings.timerOverlayEnabled && !isPreview) {
+            hide()
+            return
+        }
+        val displayText = if (isPreview) {
+            "29:45"
+        } else {
+            val formatted = formatCompactTime(remainingSeconds.coerceAtLeast(0))
+            if (isTempPass) "+$formatted" else formatted
+        }
+        if (displayText.isBlank()) {
+            hide()
+            return
+        }
+
+        shouldBeVisible = true
         mainHandler.post {
-            if (!settings.timerOverlayEnabled && !isPreview) {
-                hideInternal()
+            if (!shouldBeVisible) {
+                hideAllInternal()
                 return@post
             }
+            if (!settings.timerOverlayEnabled && !isPreview) {
+                hideAllInternal()
+                return@post
+            }
+
             ensureAttached(settings)
             val view = pillView ?: return@post
             val lp = layoutParams ?: return@post
@@ -62,16 +92,12 @@ class StatusBarTimerOverlay(
                 runCatching { windowManager.updateViewLayout(view, lp) }
             }
 
-            val displayText = if (isPreview) {
-                "29:45"
-            } else {
-                val formatted = formatCompactTime(remainingSeconds.coerceAtLeast(0))
-                if (isTempPass) "+$formatted" else formatted
-            }
-
-            if (displayText != lastText) {
+            if (displayText != lastText || view.text.isNullOrBlank()) {
                 lastText = displayText
                 view.text = displayText
+            }
+            if (view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
             }
 
             pulseToggle = !pulseToggle
@@ -128,15 +154,26 @@ class StatusBarTimerOverlay(
     }
 
     fun hide() {
-        mainHandler.post { hideInternal() }
+        shouldBeVisible = false
+        mainHandler.post { hideAllInternal() }
     }
 
-    private fun hideInternal() {
-        if (!isAdded) return
-        runCatching {
-            pillView?.let { windowManager.removeView(it) }
+    private fun hideAllInternal() {
+        if (trackedViews.isNotEmpty()) {
+            for (v in trackedViews.toList()) {
+                v.visibility = View.GONE
+                runCatching { windowManager.removeViewImmediate(v) }
+                    .onFailure { runCatching { windowManager.removeView(v) } }
+            }
+            trackedViews.clear()
         }
-        isAdded = false
+        pillView = null
+        layoutParams = null
+        resetStyleCache()
+    }
+
+    private fun resetStyleCache() {
+        lastText = ""
         lastConfigKey = ""
         lastBgColor = 0
         lastTextColor = 0
@@ -144,20 +181,20 @@ class StatusBarTimerOverlay(
     }
 
     private fun ensureAttached(settings: FocusSettings) {
-        if (isAdded && pillView != null && pillView!!.isAttachedToWindow) return
-        if (isAdded && pillView != null && !pillView!!.isAttachedToWindow) {
-            isAdded = false
-            pillView = null
-            layoutParams = null
-        }
+        val existing = pillView
+        if (existing != null && existing.isAttachedToWindow) return
+
+        // Always remove any stale or half-attached view before creating a fresh one
+        hideAllInternal()
 
         val tv = TextView(context).apply {
             textSize = settings.timerFontSizeSp
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            fontFeatureSettings = "tnum" // tabular numbers prevent jitter every second
+            fontFeatureSettings = "tnum"
             letterSpacing = 0.02f
             includeFontPadding = false
             alpha = settings.timerOpacity
+            visibility = View.GONE
         }
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -188,10 +225,10 @@ class StatusBarTimerOverlay(
         }.getOrDefault(false)
 
         if (added) {
+            trackedViews.add(tv)
             pillView = tv
             layoutParams = lp
-            isAdded = true
-            lastConfigKey = "${settings.timerOffsetXdp}|${settings.timerOffsetYdp}|${settings.timerFontSizeSp}|${settings.timerOpacity}|${settings.timerShowBgPill}"
+            resetStyleCache()
         }
     }
 

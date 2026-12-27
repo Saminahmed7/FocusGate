@@ -161,7 +161,7 @@ class FocusAccessibilityService : AccessibilityService() {
             if (shouldRunTicker()) {
                 ensureTickerIfNeeded()
                 refreshTimerOverlayNow()
-            } else if (topApp == packageName || topApp in launcherPackagesCache) {
+            } else if (topApp == packageName || isHomeLauncher(topApp)) {
                 hideIndicators()
                 ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
                 if (!ServiceStateHolder.previewOverlayActive.value) {
@@ -202,7 +202,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 activeBrowserDomain = null
                 activeBrowserPackage = null
             }
-            if (pkg == packageName || pkg in launcherPackagesCache) {
+            if (pkg == packageName || isHomeLauncher(pkg)) {
                 hideIndicators()
                 ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
                 if (!ServiceStateHolder.previewOverlayActive.value) {
@@ -304,7 +304,9 @@ class FocusAccessibilityService : AccessibilityService() {
         if (ServiceStateHolder.previewOverlayActive.value) return true
         if (!isScreenInteractive) return false
         val pkg = foregroundPackage ?: return false
-        if (pkg == packageName || pkg in launcherPackagesCache) return false
+        if (pkg == packageName || isHomeLauncher(pkg)) {
+            return false
+        }
         if (pkg in getAllBrowserPackages()) return true
         val rule = rulesCache[FocusRule.appId(pkg)]
         return rule != null && rule.status == PolicyStatus.LIMITED
@@ -346,6 +348,16 @@ class FocusAccessibilityService : AccessibilityService() {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.enabledInputMethodList.mapNotNull { it.packageName }.toSet()
         }.getOrDefault(emptySet())
+    }
+
+    private fun isHomeLauncher(pkg: String): Boolean {
+        if (pkg in launcherPackagesCache) return true
+        val lower = pkg.lowercase()
+        return lower.contains("launcher") ||
+            lower == "com.miui.home" ||
+            lower == "com.sec.android.app.launcher" ||
+            lower == "com.oneplus.launcher" ||
+            lower == "com.oplus.launcher"
     }
 
     private fun isTransientOverlayPackage(pkg: String, cls: String): Boolean {
@@ -438,7 +450,7 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         val currentPkg = foregroundPackage ?: return 0L
-        if (currentPkg == packageName || currentPkg in launcherPackagesCache) {
+        if (currentPkg == packageName || isHomeLauncher(currentPkg)) {
             flushAllUnsavedUsage()
             hideIndicators()
             ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
