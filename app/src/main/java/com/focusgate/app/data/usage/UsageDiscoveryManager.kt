@@ -103,6 +103,37 @@ object UsageDiscoveryManager {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    fun canDrawOverlays(context: Context): Boolean {
+        return Settings.canDrawOverlays(context)
+    }
+
+    /**
+     * Queries UsageStatsManager events to detect the latest foreground app package
+     * without requiring AccessibilityService (used in Bank-Safe Mode).
+     */
+    fun queryLatestForegroundPackage(context: Context, lookbackMs: Long = 10_000L): String? {
+        if (!isUsageAccessGranted(context)) return null
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val end = System.currentTimeMillis()
+        val start = end - lookbackMs
+        val events = runCatching { usm.queryEvents(start, end) }.getOrNull() ?: return null
+        val event = android.app.usage.UsageEvents.Event()
+        var latestPkg: String? = null
+        var latestTime = 0L
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            @Suppress("DEPRECATION")
+            val isResume = event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED)
+            if (isResume && event.timeStamp >= latestTime && !event.packageName.isNullOrBlank()) {
+                latestTime = event.timeStamp
+                latestPkg = event.packageName
+            }
+        }
+        return latestPkg
+    }
+
     fun isAccessibilityEnabled(context: Context): Boolean {
         val expectedComponent = "${context.packageName}/com.focusgate.app.service.FocusAccessibilityService"
         val enabledServices = Settings.Secure.getString(

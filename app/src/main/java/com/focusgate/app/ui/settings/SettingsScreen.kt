@@ -52,6 +52,7 @@ import com.focusgate.app.ai.GateRequestType
 import com.focusgate.app.data.model.AiProvider
 import com.focusgate.app.data.model.FocusSettings
 import com.focusgate.app.data.model.StrictnessLevel
+import com.focusgate.app.data.usage.UsageDiscoveryManager
 import com.focusgate.app.service.FocusGuardKeepAliveService
 import com.focusgate.app.service.GatekeeperNotificationHelper
 import com.focusgate.app.service.ServiceStateHolder
@@ -439,7 +440,7 @@ fun SettingsScreen(
                     }
                     ToggleRow(
                         title = "Keep-alive background service",
-                        subtitle = "Keeps FocusGate alive if swiped from Recents. You can hide its notification channel below without stopping protection.",
+                        subtitle = "Keeps FocusGate alive if swiped from Recents and powers Bank-Safe Mode (app limits via UsageStats when Accessibility is off).",
                         checked = settings.keepAliveServiceEnabled,
                         onCheckedChange = { enabled ->
                             app.preferences.update { it.copy(keepAliveServiceEnabled = enabled) }
@@ -449,6 +450,60 @@ fun SettingsScreen(
                                 FocusGuardKeepAliveService.stop(context)
                             }
                         }
+                    )
+                    val a11yRunning by ServiceStateHolder.isAccessibilityRunning.collectAsState()
+                    val a11yOn = a11yRunning || UsageDiscoveryManager.isAccessibilityEnabled(context)
+                    val overlayOk = UsageDiscoveryManager.canDrawOverlays(context)
+                    OutlinedButton(
+                        onClick = {
+                            if (a11yOn) {
+                                val paused = ServiceStateHolder.pauseAccessibilityForBanking()
+                                FocusGuardKeepAliveService.startIfEnabled(context)
+                                if (paused) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Bank-Safe Mode ON · banking works, app limits stay active",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                }
+                            } else {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (a11yOn) FocusColors.Amber.copy(alpha = 0.5f) else FocusColors.Emerald.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            if (a11yOn) "Pause Accessibility for Banking" else "Re-enable Full Guard (Accessibility)",
+                            color = if (a11yOn) FocusColors.Amber else FocusColors.Emerald
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (overlayOk) FocusColors.Emerald.copy(alpha = 0.4f) else FocusColors.Sky.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            if (overlayOk) "Display Over Other Apps Enabled (Bank-Safe)" else "Enable Display Over Apps (for Bank-Safe Mode)",
+                            color = if (overlayOk) FocusColors.Emerald else FocusColors.Sky
+                        )
+                    }
+                    Text(
+                        text = "Tip: Add the \"FocusGate\" tile to your Quick Settings shade for 1-tap switching between Full Guard and Bank-Safe Mode (banking apps work, app limits stay active).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FocusColors.TextMuted
                     )
                     OutlinedButton(
                         onClick = {

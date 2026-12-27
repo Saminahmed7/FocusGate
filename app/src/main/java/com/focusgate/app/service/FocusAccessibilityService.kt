@@ -230,7 +230,10 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         GatekeeperNotificationHelper.clearTimerNotification(this)
         ServiceStateHolder.detachService()
-        if (!UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+        // Keep FocusGuardKeepAliveService running in Bank-Safe Mode when Usage Access is granted!
+        if (!UsageDiscoveryManager.isAccessibilityEnabled(this) &&
+            !UsageDiscoveryManager.isUsageAccessGranted(this)
+        ) {
             FocusGuardKeepAliveService.stop(this)
         }
         super.onDestroy()
@@ -277,6 +280,14 @@ class FocusAccessibilityService : AccessibilityService() {
 
     fun suppressTarget(targetId: String, durationMs: Long) {
         suppressedUntilMs[targetId] = System.currentTimeMillis() + durationMs
+    }
+
+    fun pauseForBanking() {
+        flushAllUnsavedUsage()
+        hideIndicators()
+        // Official Android API 24+ method to cleanly turn off this AccessibilityService
+        // so banking apps open normally while FocusGuardKeepAliveService takes over app limits.
+        disableSelf()
     }
 
     fun openBrowserTabSwitcher(browserPackage: String?) {

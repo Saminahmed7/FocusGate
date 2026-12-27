@@ -1,34 +1,131 @@
 package com.focusgate.app.service
 
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import com.focusgate.app.FocusGateApp
+import com.focusgate.app.GatekeeperActivity
+import com.focusgate.app.data.model.FocusRule
+import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.usage.UsageDiscoveryManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Ultra-lightweight sticky foreground service (0% polling, no WakeLock) that keeps FocusGate's
- * process alive when the user swipes the app card away from Recents on Android 8–15+.
- * Automatically stops itself if the user disables Accessibility Guard.
+ * Dual-purpose service:
+ * 1. When Accessibility Guard is ON: sleeps with 0% polling, purely keeping the process alive
+ *    after swiping FocusGate from Recents.
+ * 2. When Accessibility Guard is OFF (Bank-Safe Mode): runs a lightweight UsageStatsManager
+ *    fallback monitor (zero Accessibility API!) so banking apps work normally while ALL
+ *    time-limited apps (Messenger, Discord, Instagram, etc.) stay tracked and blocked!
+ *    If "Display over other apps" is granted, also shows the top-left timer pill ONLY inside
+ *    limited apps (never on banking/essential/home screens).
  */
 class FocusGuardKeepAliveService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var app: FocusGateApp
+    private var fallbackOverlay: StatusBarTimerOverlay? = null
+    private var monitorJob: Job? = null
+
+    @Volatile
+    private var isScreenInteractive = true
+    @Volatile
+    private var rulesCache: Map<String, FocusRule> = emptyMap()
+    @Volatile
+    private var launcherPackagesCache: Set<String> = emptySet()
+    @Volatile
+    private var imePackagesCache: Set<String> = emptySet()
+    @Volatile
+    private var currentFallbackPkg: String? = null
+
+    private val unsavedSeconds = ConcurrentHashMap<String, Int>()
+    private val persistedUsedCache = ConcurrentHashMap<String, Int>()
+    private var lastCacheDateKey = ""
+    private var lastFlushMs = 0L
+    private var lastGateTargetId: String? = null
+    private var lastGateLaunchMs = 0L
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    flushUnsaved()
+                    fallbackOverlay?.hide()
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    isScreenInteractive = pm.isInteractive && !km.isKeyguardLocked
+                }
+                Intent.ACTION_DATE_CHANGED -> {
+                    persistedUsedCache.clear()
+                    lastCacheDateKey = LocalDate.now().toString()
+                    refreshFallbackRules()
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        app = applicationContext as FocusGateApp
         GatekeeperNotificationHelper.ensureChannels(this)
+        fallbackOverlay = StatusBarTimerOverlay(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        launcherPackagesCache = UsageDiscoveryManager.getDefaultLauncherPackages(this)
+        imePackagesCache = runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.enabledInputMethodList.mapNotNull { it.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        lastCacheDateKey = LocalDate.now().toString()
+
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        isScreenInteractive = pm.isInteractive && !km.isKeyguardLocked
+
+        registerReceiver(
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_DATE_CHANGED)
+            }
+        )
+
+        ServiceStateHolder.onRulesChangedCallback = {
+            refreshFallbackRules()
+        }
+        refreshFallbackRules()
+        startFallbackCoordinator()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val enabled = (application as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
-        if (!enabled || !UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+        val enabled = shouldKeepRunning(this)
+        if (!enabled) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -48,14 +145,227 @@ class FocusGuardKeepAliveService : Service() {
                 )
             }
         }
+        refreshFallbackRules()
+        startFallbackCoordinator()
         return START_STICKY
     }
 
+    private fun refreshFallbackRules() {
+        serviceScope.launch {
+            flushUnsavedNow()
+            rulesCache = app.repository.getAllRules().associateBy { it.id }
+            persistedUsedCache.clear()
+        }
+    }
+
+    private fun startFallbackCoordinator() {
+        if (monitorJob?.isActive == true) return
+        monitorJob = serviceScope.launch {
+            var lastTickMs = System.currentTimeMillis()
+            while (isActive) {
+                // When Accessibility Guard is ON, sleep with near-zero CPU (no double counting!)
+                if (ServiceStateHolder.isAccessibilityRunning.value ||
+                    UsageDiscoveryManager.isAccessibilityEnabled(this@FocusGuardKeepAliveService)
+                ) {
+                    flushUnsavedNow()
+                    fallbackOverlay?.hide()
+                    currentFallbackPkg = null
+                    delay(3000L)
+                    lastTickMs = System.currentTimeMillis()
+                    continue
+                }
+
+                // Bank-Safe Mode requires Usage Access
+                if (!UsageDiscoveryManager.isUsageAccessGranted(this@FocusGuardKeepAliveService)) {
+                    fallbackOverlay?.hide()
+                    delay(4000L)
+                    lastTickMs = System.currentTimeMillis()
+                    continue
+                }
+
+                if (!isScreenInteractive) {
+                    flushUnsavedNow()
+                    fallbackOverlay?.hide()
+                    delay(2000L)
+                    lastTickMs = System.currentTimeMillis()
+                    continue
+                }
+
+                val now = System.currentTimeMillis()
+                val elapsedSec = ((now - lastTickMs) / 1000L).toInt().coerceIn(1, 5)
+                lastTickMs = now
+
+                runCatching { processBankSafeTick(elapsedSec, now) }
+                delay(1500L)
+            }
+        }
+    }
+
+    private suspend fun processBankSafeTick(elapsedSec: Int, now: Long) {
+        val today = LocalDate.now().toString()
+        if (today != lastCacheDateKey) {
+            lastCacheDateKey = today
+            app.repository.ensureDayRollover()
+            persistedUsedCache.clear()
+            rulesCache = app.repository.getAllRules().associateBy { it.id }
+        }
+
+        // Pull latest foreground app event since last check (zero Accessibility API!)
+        val detected = UsageDiscoveryManager.queryLatestForegroundPackage(this, lookbackMs = 12_000L)
+        if (!detected.isNullOrBlank() && !isIgnoredPackage(detected)) {
+            if (detected != currentFallbackPkg) {
+                flushUnsavedNow()
+                currentFallbackPkg = detected
+            }
+        }
+
+        val pkg = currentFallbackPkg ?: return
+        if (pkg == packageName || isHomeLauncher(pkg)) {
+            fallbackOverlay?.hide()
+            ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
+            return
+        }
+
+        val targetId = FocusRule.appId(pkg)
+        val rule = rulesCache[targetId]
+        if (rule == null || rule.status != PolicyStatus.LIMITED) {
+            // Banking apps, essential apps, etc. -> NEVER show overlay or touch them!
+            fallbackOverlay?.hide()
+            ServiceStateHolder.updateActiveSession(
+                ActiveSessionStatus(
+                    targetId = targetId,
+                    displayName = rule?.displayName ?: pkg,
+                    isBrowserSite = false,
+                    isLimited = false
+                )
+            )
+            return
+        }
+
+        unsavedSeconds.merge(rule.id, elapsedSec, Int::plus)
+        val persistedUsed = persistedUsedCache[rule.id] ?: run {
+            val loaded = app.repository.getUsageSecondsToday(rule.id)
+            persistedUsedCache[rule.id] = loaded
+            loaded
+        }
+        val pendingUsed = unsavedSeconds[rule.id] ?: 0
+        val remainingDaily = rule.dailyLimitSeconds - (persistedUsed + pendingUsed)
+
+        val activePass = app.repository.getValidActivePass(rule.id)
+        val isOnPass = activePass != null
+        val displayRemaining = if (isOnPass) {
+            ((activePass!!.expiresAtMs - now) / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            remainingDaily.coerceAtLeast(0)
+        }
+
+        val settings = app.preferences.current
+        if (isOnPass || remainingDaily > 0) {
+            ServiceStateHolder.updateActiveSession(
+                ActiveSessionStatus(
+                    targetId = rule.id,
+                    displayName = rule.displayName,
+                    isBrowserSite = false,
+                    isLimited = true,
+                    isOnTempPass = isOnPass,
+                    remainingSeconds = displayRemaining,
+                    dailyLimitSeconds = rule.dailyLimitSeconds
+                )
+            )
+            if (settings.timerOverlayEnabled && UsageDiscoveryManager.canDrawOverlays(this)) {
+                fallbackOverlay?.showOrUpdate(displayRemaining, isOnPass, settings, isPreview = false)
+            } else {
+                fallbackOverlay?.hide()
+            }
+            if (now - lastFlushMs >= 10_000L) {
+                flushUnsaved()
+                lastFlushMs = now
+            }
+            return
+        }
+
+        // Limit reached in Bank-Safe Mode -> kick user to GatekeeperActivity!
+        fallbackOverlay?.hide()
+        if (lastGateTargetId == rule.id && now - lastGateLaunchMs < 2_500L) return
+
+        flushUnsavedNow()
+        app.repository.incrementBlockedAttempt(rule.id)
+        lastGateTargetId = rule.id
+        lastGateLaunchMs = now
+
+        val intent = Intent(this, GatekeeperActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
+            putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, false)
+        }
+        val launched = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+        if (!launched || !UsageDiscoveryManager.canDrawOverlays(this)) {
+            GatekeeperNotificationHelper.showLimitReachedAlert(
+                context = this,
+                targetId = rule.id,
+                targetName = rule.displayName
+            )
+        }
+    }
+
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return pkg == "com.android.systemui" ||
+            pkg == "android" ||
+            pkg in imePackagesCache ||
+            lower.contains("inputmethod") ||
+            lower.contains("honeyboard") ||
+            lower.contains("globalactions") ||
+            lower.contains("powermenu") ||
+            lower.contains("cocktailbarservice")
+    }
+
+    private fun isHomeLauncher(pkg: String): Boolean {
+        if (pkg in launcherPackagesCache) return true
+        val lower = pkg.lowercase()
+        return lower.contains("launcher") ||
+            lower == "com.miui.home" ||
+            lower == "com.sec.android.app.launcher" ||
+            lower == "com.oneplus.launcher" ||
+            lower == "com.oplus.launcher"
+    }
+
+    private fun flushUnsaved() {
+        val snap = drainUnsaved()
+        if (snap.isEmpty()) return
+        serviceScope.launch {
+            for ((id, secs) in snap) app.repository.recordUsageSeconds(id, secs)
+        }
+    }
+
+    private suspend fun flushUnsavedNow() {
+        val snap = drainUnsaved()
+        if (snap.isEmpty()) return
+        for ((id, secs) in snap) app.repository.recordUsageSeconds(id, secs)
+    }
+
+    private fun drainUnsaved(): Map<String, Int> {
+        if (unsavedSeconds.isEmpty()) return emptyMap()
+        val snap = HashMap<String, Int>()
+        for ((k, v) in unsavedSeconds) {
+            if (v > 0 && unsavedSeconds.remove(k, v)) {
+                snap[k] = v
+                persistedUsedCache.computeIfPresent(k) { _, old -> old + v }
+            }
+        }
+        return snap
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // On OEM ROMs (Xiaomi/OPPO/Realme/Vivo/Samsung) that kill the task on swipe-away,
-        // schedule a quick restart so Accessibility Guard & timers stay active.
-        val enabled = (application as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
-        if (enabled && UsageDiscoveryManager.isAccessibilityEnabled(this)) {
+        if (shouldKeepRunning(this)) {
             runCatching {
                 val restartIntent = Intent(applicationContext, FocusGuardKeepAliveService::class.java)
                 val pi = PendingIntent.getService(
@@ -76,14 +386,26 @@ class FocusGuardKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenReceiver) }
+        ServiceStateHolder.onRulesChangedCallback = null
+        fallbackOverlay?.hide()
+        flushUnsaved()
+        monitorJob?.cancel()
+        serviceScope.cancel()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 
     companion object {
-        fun startIfEnabled(context: Context) {
+        private fun shouldKeepRunning(context: Context): Boolean {
             val enabled = (context.applicationContext as? FocusGateApp)?.preferences?.current?.keepAliveServiceEnabled ?: true
-            if (!enabled || !UsageDiscoveryManager.isAccessibilityEnabled(context)) return
+            if (!enabled) return false
+            return UsageDiscoveryManager.isAccessibilityEnabled(context) ||
+                UsageDiscoveryManager.isUsageAccessGranted(context)
+        }
+
+        fun startIfEnabled(context: Context) {
+            if (!shouldKeepRunning(context)) return
             val intent = Intent(context, FocusGuardKeepAliveService::class.java)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -25,7 +25,8 @@ import com.focusgate.app.data.model.FocusSettings
  * - Never pops back up on the home screen after hide() due to queued main-thread posts.
  */
 class StatusBarTimerOverlay(
-    private val context: Context
+    private val context: Context,
+    private val windowType: Int = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -206,7 +207,7 @@ class StatusBarTimerOverlay(
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            windowType,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {

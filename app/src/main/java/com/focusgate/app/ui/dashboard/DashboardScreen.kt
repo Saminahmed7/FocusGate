@@ -1,6 +1,7 @@
 package com.focusgate.app.ui.dashboard
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -68,6 +69,7 @@ fun DashboardScreen(
     logs: List<GateLogEntry>,
     usageAccessGranted: Boolean,
     a11yGranted: Boolean,
+    overlayGranted: Boolean,
     todayKey: String,
     onNavigateToReview: () -> Unit,
     onEditRuleLimit: (FocusRule) -> Unit,
@@ -118,9 +120,18 @@ fun DashboardScreen(
                 Column {
                     Text("FocusGate", style = MaterialTheme.typography.headlineLarge, color = FocusColors.TextPrimary)
                     Text(
-                        text = if (a11yGranted && usageAccessGranted) "Guard active · clock timer armed" else "Setup needed to protect you",
+                        text = when {
+                            a11yGranted && usageAccessGranted -> "Full Guard active · apps + sites + clock timer"
+                            usageAccessGranted && overlayGranted -> "Bank-Safe Mode · banking works, app limits active"
+                            usageAccessGranted -> "Bank-Safe Mode · grant Display over apps to block"
+                            else -> "Setup needed to protect you"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (a11yGranted && usageAccessGranted) FocusColors.Emerald else FocusColors.Amber
+                        color = when {
+                            a11yGranted && usageAccessGranted -> FocusColors.Emerald
+                            usageAccessGranted && overlayGranted -> FocusColors.Sky
+                            else -> FocusColors.Amber
+                        }
                     )
                 }
                 Box(
@@ -139,45 +150,72 @@ fun DashboardScreen(
             }
         }
 
-        // Permission warning banner if anything was revoked
+        // Permission / Bank-Safe Mode banner
         if (!a11yGranted || !usageAccessGranted) {
             item {
+                val isBankMode = !a11yGranted && usageAccessGranted
+                val accent = if (isBankMode) FocusColors.Sky else FocusColors.Amber
                 Surface(
-                    color = FocusColors.AmberDim,
+                    color = if (isBankMode) FocusColors.SkyDim else FocusColors.AmberDim,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, FocusColors.Amber.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = if (!a11yGranted) "Accessibility Guard is off" else "Usage Access is off",
-                            color = FocusColors.Amber,
+                            text = when {
+                                !usageAccessGranted -> "Usage Access is off"
+                                isBankMode -> "Bank-Safe Mode active (Accessibility off)"
+                                else -> "Accessibility Guard is off"
+                            },
+                            color = accent,
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (!a11yGranted) {
-                                "Turn it on so FocusGate can track browser sites, display the top-left timer, and pause over-limit apps."
-                            } else {
-                                "Turn it on so FocusGate can discover which apps you use most."
+                            text = when {
+                                !usageAccessGranted -> "Turn it on so FocusGate can discover and limit your apps."
+                                !overlayGranted -> "Banking apps work normally now. Grant 'Display over other apps' so FocusGate can still kick you out of time-limited apps without Accessibility!"
+                                else -> "Banking apps work normally, and all time-limited apps (Messenger, Discord, etc.) are still enforced via UsageStats. Re-enable Accessibility anytime for per-site browser blocking."
                             },
                             color = FocusColors.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val action = if (!a11yGranted) {
-                                    Settings.ACTION_ACCESSIBILITY_SETTINGS
-                                } else {
-                                    Settings.ACTION_USAGE_ACCESS_SETTINGS
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isBankMode && !overlayGranted) {
+                                Button(
+                                    onClick = {
+                                        val intent = Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                        context.startActivity(intent)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = FocusColors.Sky)
+                                ) {
+                                    Text("Allow Overlay", color = Color(0xFF041C2B), fontWeight = FontWeight.Bold)
                                 }
-                                context.startActivity(Intent(action))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FocusColors.Amber)
-                        ) {
-                            Text("Fix in Settings", color = Color(0xFF281900), fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    val action = if (!usageAccessGranted) {
+                                        Settings.ACTION_USAGE_ACCESS_SETTINGS
+                                    } else {
+                                        Settings.ACTION_ACCESSIBILITY_SETTINGS
+                                    }
+                                    context.startActivity(Intent(action))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (isBankMode && !overlayGranted) FocusColors.SurfaceElevated else accent)
+                            ) {
+                                Text(
+                                    text = if (isBankMode) "Full Guard" else "Fix in Settings",
+                                    color = if (isBankMode && !overlayGranted) FocusColors.TextPrimary else Color(0xFF0A1B24),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

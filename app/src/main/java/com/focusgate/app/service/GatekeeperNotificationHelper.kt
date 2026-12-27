@@ -14,8 +14,10 @@ import com.focusgate.app.MainActivity
 object GatekeeperNotificationHelper {
     const val CHANNEL_TIMER = "focusgate_timer"
     const val CHANNEL_KEEPALIVE = "focusgate_keepalive"
+    const val CHANNEL_ALERTS = "focusgate_alerts"
     const val NOTIFICATION_ID_TIMER = 4201
     const val NOTIFICATION_ID_KEEPALIVE = 4200
+    const val NOTIFICATION_ID_ALERT = 4202
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -41,9 +43,46 @@ object GatekeeperNotificationHelper {
                 enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
+            val alertChannel = NotificationChannel(
+                CHANNEL_ALERTS,
+                "Limit Reached Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Fallback alert if Display over other apps is disabled in Bank-Safe Mode."
+                setShowBadge(false)
+            }
             nm.createNotificationChannel(timerChannel)
             nm.createNotificationChannel(keepAliveChannel)
+            nm.createNotificationChannel(alertChannel)
         }
+    }
+
+    fun showLimitReachedAlert(
+        context: Context,
+        targetId: String,
+        targetName: String
+    ) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val intent = Intent(context, com.focusgate.app.GatekeeperActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(com.focusgate.app.GatekeeperActivity.EXTRA_TARGET_ID, targetId)
+            putExtra(com.focusgate.app.GatekeeperActivity.EXTRA_IS_BROWSER_SITE, false)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            4203,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Daily limit reached · $targetName")
+            .setContentText("Tap to explain why you need extra time.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(NOTIFICATION_ID_ALERT, n) }
     }
 
     fun buildKeepAliveNotification(context: Context): Notification {

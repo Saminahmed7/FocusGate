@@ -86,6 +86,7 @@ private fun FocusGateRoot(app: FocusGateApp) {
 
     var usageAccessGranted by remember { mutableStateOf(UsageDiscoveryManager.isUsageAccessGranted(context)) }
     var a11yGranted by remember { mutableStateOf(UsageDiscoveryManager.isAccessibilityEnabled(context)) }
+    var overlayGranted by remember { mutableStateOf(UsageDiscoveryManager.canDrawOverlays(context)) }
     var showOnboarding by remember(settings.onboardingComplete) { mutableStateOf(!settings.onboardingComplete) }
 
     var editingRule by remember { mutableStateOf<FocusRule?>(null) }
@@ -111,7 +112,8 @@ private fun FocusGateRoot(app: FocusGateApp) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 usageAccessGranted = UsageDiscoveryManager.isUsageAccessGranted(context)
                 a11yGranted = UsageDiscoveryManager.isAccessibilityEnabled(context)
-                if (a11yGranted) {
+                overlayGranted = UsageDiscoveryManager.canDrawOverlays(context)
+                if (a11yGranted || usageAccessGranted) {
                     FocusGuardKeepAliveService.startIfEnabled(context)
                 }
                 scope.launch {
@@ -187,6 +189,7 @@ private fun FocusGateRoot(app: FocusGateApp) {
                         logs = logs,
                         usageAccessGranted = usageAccessGranted,
                         a11yGranted = a11yGranted,
+                        overlayGranted = overlayGranted,
                         todayKey = app.repository.todayKey(),
                         onNavigateToReview = {
                             initialRuleFilter = RuleFilter.REVIEW

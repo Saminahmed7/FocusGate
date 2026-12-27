@@ -62,5 +62,15 @@ object ServiceStateHolder {
 
     fun notifyRulesChanged(refreshBrowsers: Boolean = false) {
         activeServiceRef?.refreshRulesCache(refreshBrowsers)
+        onRulesChangedCallback?.invoke()
+    }
+
+    @Volatile
+    var onRulesChangedCallback: (() -> Unit)? = null
+
+    fun pauseAccessibilityForBanking(): Boolean {
+        val svc = activeServiceRef ?: return false
+        svc.pauseForBanking()
+        return true
     }
 }
