@@ -495,6 +495,39 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            val openedMiui = runCatching {
+                                val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                                    setClassName(
+                                        "com.miui.securitycenter",
+                                        "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                                    )
+                                    putExtra("extra_pkgname", context.packageName)
+                                }
+                                context.startActivity(miuiIntent)
+                                true
+                            }.getOrDefault(false)
+                            if (!openedMiui) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FocusColors.Indigo.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            "Allow Background Pop-ups (Xiaomi / MIUI / HyperOS)",
+                            color = FocusColors.Indigo
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
                             runCatching {
                                 val intent = Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

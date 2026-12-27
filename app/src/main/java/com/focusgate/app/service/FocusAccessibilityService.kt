@@ -47,6 +47,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var app: FocusGateApp
     private lateinit var timerOverlay: StatusBarTimerOverlay
+    private lateinit var blockingShield: BlockingShieldOverlay
 
     private var tickerJob: Job? = null
     @Volatile
@@ -114,6 +115,7 @@ class FocusAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         app = applicationContext as FocusGateApp
         timerOverlay = StatusBarTimerOverlay(this)
+        blockingShield = BlockingShieldOverlay(this)
         ServiceStateHolder.attachService(this)
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -244,6 +246,9 @@ class FocusAccessibilityService : AccessibilityService() {
         serviceScope.cancel()
         if (::timerOverlay.isInitialized) {
             timerOverlay.hide()
+        }
+        if (::blockingShield.isInitialized) {
+            blockingShield.hide()
         }
         GatekeeperNotificationHelper.clearTimerNotification(this)
         ServiceStateHolder.detachService()
@@ -676,8 +681,16 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Limit reached & no active pass -> interrupt!
-        hideIndicators()
+        // Limit reached & no active pass -> ALWAYS show solid blocking shield immediately!
+        // (Works even on MIUI/HyperOS where background startActivity is silently blocked.)
+        if (::timerOverlay.isInitialized) {
+            timerOverlay.hide()
+        }
+        if (lastNotifiedTargetId != null) {
+            lastNotifiedTargetId = null
+            lastNotifiedEndMs = 0L
+            GatekeeperNotificationHelper.clearTimerNotification(this)
+        }
         ServiceStateHolder.updateActiveSession(
             ActiveSessionStatus(
                 targetId = rule.id,
@@ -692,26 +705,74 @@ class FocusAccessibilityService : AccessibilityService() {
         )
 
         val suppressedUntil = suppressedUntilMs[rule.id] ?: 0L
-        if (now < suppressedUntil) return
-        if (lastGateTargetId == rule.id && now - lastGateLaunchMs < 1_800L) return
-
-        flushAllUnsavedUsage()
-        app.repository.incrementBlockedAttempt(rule.id)
-
-        lastGateTargetId = rule.id
-        lastGateLaunchMs = now
-
-        val intent = Intent(this, GatekeeperActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
-            putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
-            putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
-            putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
+        if (now < suppressedUntil) {
+            if (::blockingShield.isInitialized) blockingShield.hide()
+            return
         }
-        runCatching { startActivity(intent) }
+
+        // Flush usage on first block trigger
+        val shouldCountAttempt = !(lastGateTargetId == rule.id && now - lastGateLaunchMs < 2_500L)
+        if (shouldCountAttempt) {
+            flushAllUnsavedUsage()
+            app.repository.incrementBlockedAttempt(rule.id)
+            lastGateTargetId = rule.id
+            lastGateLaunchMs = now
+        }
+
+        if (::blockingShield.isInitialized) {
+            blockingShield.show(
+                targetId = rule.id,
+                displayName = rule.displayName,
+                dailyLimitMinutes = rule.dailyLimitMinutes,
+                isBrowserSite = isBrowserSite,
+                onConvinceAi = {
+                    val intent = Intent(this, GatekeeperActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
+                        putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
+                        putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
+                        putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
+                    }
+                    runCatching { startActivity(intent) }
+                },
+                onSwitchTab = {
+                    suppressTarget(rule.id, 7_000L)
+                    openBrowserTabSwitcher(browserPackage)
+                },
+                onSafePage = {
+                    suppressTarget(rule.id, 6_000L)
+                    BrowserUrlDetector.openSafePageInBrowser(this, browserPackage)
+                },
+                onLeaveApp = {
+                    suppressTarget(rule.id, 2_000L)
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+            )
+        }
+
+        // Also attempt auto-launching GatekeeperActivity once per 4s on ROMs that allow it
+        if (shouldCountAttempt) {
+            val intent = Intent(this, GatekeeperActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+                putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
+                putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
+                putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
+            }
+            val launched = runCatching {
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                GatekeeperNotificationHelper.showLimitReachedAlert(this, rule.id, rule.displayName)
+            }
+        }
     }
 
     private fun findMatchingWebsiteRuleCached(normalizedDomain: String): FocusRule? {
@@ -724,6 +785,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun hideIndicators() {
         if (::timerOverlay.isInitialized) {
             timerOverlay.hide()
+        }
+        if (::blockingShield.isInitialized) {
+            blockingShield.hide()
         }
         if (lastNotifiedTargetId != null) {
             lastNotifiedTargetId = null

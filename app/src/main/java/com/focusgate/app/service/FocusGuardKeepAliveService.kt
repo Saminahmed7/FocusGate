@@ -46,6 +46,7 @@ class FocusGuardKeepAliveService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: FocusGateApp
     private var fallbackOverlay: StatusBarTimerOverlay? = null
+    private var fallbackShield: BlockingShieldOverlay? = null
     private var monitorJob: Job? = null
 
     @Volatile
@@ -75,6 +76,7 @@ class FocusGuardKeepAliveService : Service() {
                     isScreenInteractive = false
                     flushUnsaved()
                     fallbackOverlay?.hide()
+                    fallbackShield?.hide()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -97,6 +99,7 @@ class FocusGuardKeepAliveService : Service() {
         app = applicationContext as FocusGateApp
         GatekeeperNotificationHelper.ensureChannels(this)
         fallbackOverlay = StatusBarTimerOverlay(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        fallbackShield = BlockingShieldOverlay(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         launcherPackagesCache = UsageDiscoveryManager.getDefaultLauncherPackages(this)
         imePackagesCache = runCatching {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -171,6 +174,7 @@ class FocusGuardKeepAliveService : Service() {
                 ) {
                     flushUnsavedNow()
                     fallbackOverlay?.hide()
+                    fallbackShield?.hide()
                     currentFallbackPkg = null
                     leftBankAppSinceMs = 0L
                     if (resumeNotifPosted) {
@@ -264,6 +268,7 @@ class FocusGuardKeepAliveService : Service() {
 
         if (pkg == packageName || isHomeLauncher(pkg)) {
             fallbackOverlay?.hide()
+            fallbackShield?.hide()
             ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
             return
         }
@@ -273,6 +278,7 @@ class FocusGuardKeepAliveService : Service() {
         if (rule == null || rule.status != PolicyStatus.LIMITED) {
             // Banking apps, essential apps, etc. -> NEVER show overlay or touch them!
             fallbackOverlay?.hide()
+            fallbackShield?.hide()
             ServiceStateHolder.updateActiveSession(
                 ActiveSessionStatus(
                     targetId = targetId,
@@ -319,6 +325,7 @@ class FocusGuardKeepAliveService : Service() {
             } else {
                 fallbackOverlay?.hide()
             }
+            fallbackShield?.hide()
             if (now - lastFlushMs >= 10_000L) {
                 flushUnsaved()
                 lastFlushMs = now
@@ -326,8 +333,34 @@ class FocusGuardKeepAliveService : Service() {
             return
         }
 
-        // Limit reached in Bank-Safe Mode -> kick user to GatekeeperActivity!
+        // Limit reached in Bank-Safe Mode -> show solid blocking shield AND attempt GatekeeperActivity!
         fallbackOverlay?.hide()
+        val canDraw = UsageDiscoveryManager.canDrawOverlays(this)
+        if (canDraw) {
+            fallbackShield?.show(
+                targetId = rule.id,
+                displayName = rule.displayName,
+                dailyLimitMinutes = rule.dailyLimitMinutes,
+                isBrowserSite = false,
+                onConvinceAi = {
+                    val i = Intent(this, GatekeeperActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
+                        putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, false)
+                    }
+                    runCatching { startActivity(i) }
+                },
+                onSwitchTab = {},
+                onSafePage = {},
+                onLeaveApp = {
+                    val home = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_HOME)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    runCatching { startActivity(home) }
+                }
+            )
+        }
         if (lastGateTargetId == rule.id && now - lastGateLaunchMs < 2_500L) return
 
         flushUnsavedNow()
@@ -349,7 +382,7 @@ class FocusGuardKeepAliveService : Service() {
             true
         }.getOrDefault(false)
 
-        if (!launched || !UsageDiscoveryManager.canDrawOverlays(this)) {
+        if (!launched || !canDraw) {
             GatekeeperNotificationHelper.showLimitReachedAlert(
                 context = this,
                 targetId = rule.id,
@@ -431,6 +464,7 @@ class FocusGuardKeepAliveService : Service() {
         runCatching { unregisterReceiver(screenReceiver) }
         ServiceStateHolder.onRulesChangedCallback = null
         fallbackOverlay?.hide()
+        fallbackShield?.hide()
         flushUnsaved()
         monitorJob?.cancel()
         serviceScope.cancel()
