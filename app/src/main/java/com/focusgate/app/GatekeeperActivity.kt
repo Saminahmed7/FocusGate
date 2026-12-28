@@ -43,6 +43,7 @@ class GatekeeperActivity : ComponentActivity() {
     private var lastOfferSummary: String = ""
     private var lastOfferEngine: String = ""
     private var lastOfferUserArgs: String = ""
+    private var lastOfferMaxOverride: Int? = null
     private var isCommittingPass: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -171,6 +172,7 @@ class GatekeeperActivity : ComponentActivity() {
             lastOfferSummary = ""
             lastOfferEngine = ""
             lastOfferUserArgs = ""
+            lastOfferMaxOverride = null
             isCommittingPass = false
         }
     }
@@ -286,17 +288,20 @@ class GatekeeperActivity : ComponentActivity() {
             val activeRule = rule ?: return@launch
             when (decision.decision) {
                 GateDecisionType.GRANT -> {
+                    val maxOverride = if (decision.appTier == "passive_media" && decision.isValidContext) 180 else null
+                    val effectiveMax = maxOverride ?: settings.maxPassMinutes
                     val offered = if (isHaggling && currentOffer != null) {
                         // Never shrink an already-legitimate offer during haggling; only hold or bump modestly!
-                        decision.grantedMinutes.coerceIn(currentOffer, settings.maxPassMinutes)
+                        decision.grantedMinutes.coerceIn(currentOffer, effectiveMax)
                     } else {
-                        decision.grantedMinutes.coerceIn(1, settings.maxPassMinutes)
+                        decision.grantedMinutes.coerceIn(1, effectiveMax)
                     }
-                    val reachedFinal = nextHaggleRound >= uiState.maxHaggleRounds || offered >= settings.maxPassMinutes
+                    val reachedFinal = nextHaggleRound >= uiState.maxHaggleRounds || offered >= effectiveMax
                     lastOfferReply = decision.reply
                     lastOfferSummary = decision.reasonSummary
                     lastOfferEngine = decision.engineLabel
                     lastOfferUserArgs = allUserArgs
+                    lastOfferMaxOverride = maxOverride
 
                     uiState = uiState.copy(
                         messages = updatedMessages + ChatMessage(ChatRole.AI, decision.reply),
@@ -412,7 +417,8 @@ class GatekeeperActivity : ComponentActivity() {
                     userArgument = lastOfferUserArgs,
                     aiReply = lastOfferReply,
                     reasonSummary = lastOfferSummary,
-                    engineLabel = lastOfferEngine
+                    engineLabel = lastOfferEngine,
+                    maxOverrideMinutes = lastOfferMaxOverride
                 )
                 ServiceStateHolder.notifyRulesChanged()
                 finish()

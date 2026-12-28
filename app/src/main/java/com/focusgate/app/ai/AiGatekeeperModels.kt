@@ -59,7 +59,9 @@ data class GatekeeperDecision(
     val grantedMinutes: Int = 0,
     val reasonSummary: String = "",
     val engineLabel: String = "Local",
-    val fallbackNote: String? = null
+    val fallbackNote: String? = null,
+    val appTier: String = "high_dopamine",
+    val isValidContext: Boolean = false
 )
 
 data class ConnectionTestResult(

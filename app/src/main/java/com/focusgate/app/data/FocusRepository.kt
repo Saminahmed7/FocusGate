@@ -244,9 +244,15 @@ class FocusRepository(
         userArgument: String,
         aiReply: String,
         reasonSummary: String,
-        engineLabel: String
+        engineLabel: String,
+        maxOverrideMinutes: Int? = null
     ): ActivePass = withContext(Dispatchers.IO) {
-        val clampedMinutes = minutes.coerceIn(1, preferences.current.maxPassMinutes)
+        val cap = if (maxOverrideMinutes != null) {
+            maxOverrideMinutes.coerceIn(1, 180)
+        } else {
+            preferences.current.maxPassMinutes
+        }
+        val clampedMinutes = minutes.coerceIn(1, cap)
         val now = System.currentTimeMillis()
         val expires = now + clampedMinutes * 60_000L
         val today = todayKey()
