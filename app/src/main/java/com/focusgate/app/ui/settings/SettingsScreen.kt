@@ -61,6 +61,7 @@ import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.model.StrictnessLevel
 import com.focusgate.app.data.model.TargetType
 import com.focusgate.app.data.usage.UsageDiscoveryManager
+import com.focusgate.app.diag.DiagnosticsLogger
 import com.focusgate.app.service.FocusGuardKeepAliveService
 import com.focusgate.app.service.GatekeeperNotificationHelper
 import com.focusgate.app.service.ServiceStateHolder
@@ -104,6 +105,8 @@ fun SettingsScreen(
     var updateStatusIsError by remember { mutableStateOf(false) }
     var showRepoConfig by remember { mutableStateOf(false) }
     var showBankingPicker by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    val issueCounts = remember(showDiagnostics) { DiagnosticsLogger.countRecentIssues(context) }
     val clipboard = LocalClipboardManager.current
 
     val pm = remember { context.getSystemService(PowerManager::class.java) }
@@ -869,7 +872,59 @@ fun SettingsScreen(
             }
         }
 
+        // Section 5: Diagnostics & Crash Reports
+        item { FocusSectionHeader("Diagnostics") }
+        item {
+            val (crashes, errors) = issueCounts
+            Surface(
+                color = FocusColors.Surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        crashes > 0 -> FocusColors.Coral.copy(alpha = 0.45f)
+                        errors > 0 -> FocusColors.Amber.copy(alpha = 0.45f)
+                        else -> FocusColors.SurfaceBorder
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = when {
+                            crashes > 0 -> "$crashes crash/ANR report(s) recorded"
+                            errors > 0 -> "$errors failure/warning event(s) recorded"
+                            else -> "No crashes or ANRs recorded"
+                        },
+                        color = when {
+                            crashes > 0 -> FocusColors.Coral
+                            errors > 0 -> FocusColors.Amber
+                            else -> FocusColors.Emerald
+                        },
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Automatically captures crashes, OS ANR traces, overlay failures, AI timeouts, and banking pause/resume events locally on your phone (zero data uploaded; keys, chats & URLs redacted).",
+                        color = FocusColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    OutlinedButton(
+                        onClick = { showDiagnostics = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FocusColors.Indigo.copy(alpha = 0.5f))
+                    ) {
+                        Text("View & Share Crash Report", color = FocusColors.Indigo)
+                    }
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showDiagnostics) {
+        DiagnosticsDialog(onDismiss = { showDiagnostics = false })
     }
 
     if (showBankingPicker) {

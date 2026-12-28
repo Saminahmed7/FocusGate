@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.focusgate.app.diag.DiagnosticsLogger
 
 /**
  * Full-screen, touch-blocking overlay shown the instant a daily limit hits 00:00.
@@ -186,6 +187,12 @@ class BlockingShieldOverlay(
             val added = runCatching {
                 windowManager.addView(root, lp)
                 true
+            }.onFailure { err ->
+                DiagnosticsLogger.logError(
+                    tag = "SHIELD_OVERLAY_FAIL",
+                    message = "addView failed (type=$windowType) for $displayName: ${err.javaClass.simpleName}: ${err.message}",
+                    context = context
+                )
             }.getOrDefault(false)
 
             if (added) {

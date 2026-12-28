@@ -4,6 +4,7 @@ import com.focusgate.app.data.model.AiProvider
 import com.focusgate.app.data.model.StrictnessLevel
 import com.focusgate.app.data.model.TargetType
 import com.focusgate.app.data.prefs.AppPreferences
+import com.focusgate.app.diag.DiagnosticsLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -69,6 +70,7 @@ class AiGatekeeperEngine(
                         )
                     } catch (e: Exception) {
                         val hint = e.message?.take(120) ?: "network error"
+                        DiagnosticsLogger.logWarn("AI_GEMINI_FAIL", "Gemini call failed ($hint) — using offline coach")
                         evaluateLocally(
                             context,
                             history,
@@ -96,6 +98,7 @@ class AiGatekeeperEngine(
                         )
                     } catch (e: Exception) {
                         val hint = e.message?.take(120) ?: "network error"
+                        DiagnosticsLogger.logWarn("AI_OPENAI_FAIL", "Custom AI call failed ($hint) — using offline coach")
                         evaluateLocally(
                             context,
                             history,

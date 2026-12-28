@@ -21,6 +21,7 @@ import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.model.TargetType
 import com.focusgate.app.data.usage.DomainNormalizer
 import com.focusgate.app.data.usage.UsageDiscoveryManager
+import com.focusgate.app.diag.DiagnosticsLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -143,6 +144,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (app.preferences.current.pausedForBankingPkg != null) {
             app.preferences.update { it.copy(pausedForBankingPkg = null) }
         }
+        DiagnosticsLogger.logEvent("A11Y_CONNECTED", "Accessibility Guard connected", this)
 
         // Reconcile foregroundPackage asynchronously on Dispatchers.IO inside refreshRulesCache
         // (never call win.root / rootInActiveWindow on the Main Thread!).
@@ -216,6 +218,7 @@ class FocusAccessibilityService : AccessibilityService() {
             if (rule == null || rule.status != PolicyStatus.LIMITED) {
                 app.preferences.update { it.copy(pausedForBankingPkg = pkg) }
                 FocusGuardKeepAliveService.startIfEnabled(this)
+                DiagnosticsLogger.logEvent("BANK_PAUSE", "Auto-paused Accessibility for $pkg", this)
                 pauseForBanking()
                 return
             }
@@ -256,12 +259,14 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        DiagnosticsLogger.logWarn("A11Y_INTERRUPT", "Accessibility Guard interrupted by system", context = this)
         stopTicker()
         timerOverlay.hide()
         GatekeeperNotificationHelper.clearTimerNotification(this)
     }
 
     override fun onDestroy() {
+        DiagnosticsLogger.logEvent("A11Y_DESTROYED", "Accessibility Guard destroyed", this)
         runCatching { unregisterReceiver(screenReceiver) }
         flushAllUnsavedUsage()
         stopTicker()
@@ -405,7 +410,9 @@ class FocusAccessibilityService : AccessibilityService() {
                 val elapsedSec = ((now - lastTickTimeMs) / 1000L).toInt().coerceIn(1, 5)
                 lastTickTimeMs = now
 
-                val nextDelayMs = runCatching { processTick(elapsedSec, now) }.getOrDefault(1000L)
+                val nextDelayMs = runCatching { processTick(elapsedSec, now) }.onFailure { err ->
+                    DiagnosticsLogger.logError("A11Y_TICK_FAIL", "${err.javaClass.simpleName}: ${err.message}", context = this@FocusAccessibilityService)
+                }.getOrDefault(1000L)
                 if (nextDelayMs <= 0L) {
                     break
                 }
@@ -797,7 +804,9 @@ class FocusAccessibilityService : AccessibilityService() {
                     putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
                     putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
                 }
-                runCatching { startActivity(intent) }
+                runCatching { startActivity(intent) }.onFailure { err ->
+                    DiagnosticsLogger.logError("GATE_LAUNCH_FAIL", "Could not open GatekeeperActivity for ${rule.displayName}: ${err.javaClass.simpleName}: ${err.message}", context = this)
+                }
             },
             onSwitchTab = {
                 suppressTarget(rule.id, 1_500L)

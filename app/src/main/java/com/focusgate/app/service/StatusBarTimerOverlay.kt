@@ -14,6 +14,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.focusgate.app.data.model.FocusSettings
+import com.focusgate.app.diag.DiagnosticsLogger
 
 /**
  * Draws a sleek, non-touchable remaining-time pill right inside the top-left status bar area
@@ -222,6 +223,12 @@ class StatusBarTimerOverlay(
         val added = runCatching {
             windowManager.addView(tv, lp)
             true
+        }.onFailure { err ->
+            DiagnosticsLogger.logError(
+                tag = "TIMER_OVERLAY_FAIL",
+                message = "addView failed (type=$windowType): ${err.javaClass.simpleName}: ${err.message}",
+                context = context
+            )
         }.getOrDefault(false)
 
         if (added) {

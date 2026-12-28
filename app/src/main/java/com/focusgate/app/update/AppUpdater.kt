@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.focusgate.app.BuildConfig
+import com.focusgate.app.diag.DiagnosticsLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -141,7 +142,9 @@ object AppUpdater {
                 )
             }
         } catch (e: Exception) {
-            UpdateCheckResult.Error("Update check failed: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "Update check failed: ${e.message ?: e.javaClass.simpleName}"
+            DiagnosticsLogger.logError("UPDATE_CHECK_FAIL", msg)
+            UpdateCheckResult.Error(msg)
         }
     }
 
@@ -214,7 +217,9 @@ object AppUpdater {
                 DownloadResult.Success(targetFile)
             }
         } catch (e: Exception) {
-            DownloadResult.Error("Download failed: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "Download failed: ${e.message ?: e.javaClass.simpleName}"
+            DiagnosticsLogger.logError("UPDATE_DL_FAIL", msg, context = context)
+            DownloadResult.Error(msg)
         }
     }
 

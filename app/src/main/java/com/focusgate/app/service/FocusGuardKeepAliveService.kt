@@ -20,6 +20,7 @@ import com.focusgate.app.GatekeeperActivity
 import com.focusgate.app.data.model.FocusRule
 import com.focusgate.app.data.model.PolicyStatus
 import com.focusgate.app.data.usage.UsageDiscoveryManager
+import com.focusgate.app.diag.DiagnosticsLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -253,11 +254,14 @@ class FocusGuardKeepAliveService : Service() {
                 if (UsageDiscoveryManager.hasWriteSecureSettings(this)) {
                     val resumed = UsageDiscoveryManager.setOwnAccessibilityEnabled(this, true)
                     if (resumed) {
+                        DiagnosticsLogger.logEvent("BANK_RESUME", "Auto-resumed Accessibility after exiting banking app", this)
                         app.preferences.update { it.copy(pausedForBankingPkg = null) }
                         GatekeeperNotificationHelper.clearResumeGuardNotification(this)
                         resumeNotifPosted = false
                         leftBankAppSinceMs = 0L
                         return
+                    } else {
+                        DiagnosticsLogger.logError("BANK_RESUME_FAIL", "setOwnAccessibilityEnabled returned false", context = this)
                     }
                 } else if (!resumeNotifPosted) {
                     resumeNotifPosted = true
@@ -427,6 +431,7 @@ class FocusGuardKeepAliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        DiagnosticsLogger.logEvent("TASK_REMOVED", "FocusGate swiped from Recents; scheduling keep-alive restart", this)
         if (shouldKeepRunning(this)) {
             runCatching {
                 val restartIntent = Intent(applicationContext, FocusGuardKeepAliveService::class.java)
