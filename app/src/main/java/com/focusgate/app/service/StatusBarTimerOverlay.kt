@@ -163,8 +163,7 @@ class StatusBarTimerOverlay(
         if (trackedViews.isNotEmpty()) {
             for (v in trackedViews.toList()) {
                 v.visibility = View.GONE
-                runCatching { windowManager.removeViewImmediate(v) }
-                    .onFailure { runCatching { windowManager.removeView(v) } }
+                runCatching { windowManager.removeView(v) }
             }
             trackedViews.clear()
         }

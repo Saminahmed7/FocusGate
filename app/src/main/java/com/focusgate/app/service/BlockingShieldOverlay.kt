@@ -64,12 +64,13 @@ class BlockingShieldOverlay(
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setBackgroundColor(Color.argb(248, 7, 10, 16))
+                // 100% opaque solid wall so the blocked app/site cannot be seen or peeked behind it
+                setBackgroundColor(Color.rgb(7, 10, 16))
                 val hPad = dp(26f)
                 val vPad = dp(48f)
                 setPadding(hPad, vPad, hPad, vPad)
                 isClickable = true
-                isFocusable = true
+                isFocusable = false
             }
 
             // Badge
@@ -166,15 +167,14 @@ class BlockingShieldOverlay(
             }
 
             val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 windowType,
                 flags,
-                PixelFormat.TRANSLUCENT
+                PixelFormat.OPAQUE
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -204,8 +204,8 @@ class BlockingShieldOverlay(
         if (trackedViews.isNotEmpty()) {
             for (v in trackedViews.toList()) {
                 v.visibility = View.GONE
-                runCatching { windowManager.removeViewImmediate(v) }
-                    .onFailure { runCatching { windowManager.removeView(v) } }
+                // Use non-blocking removeView() so WindowManager teardown never stalls/deadlocks the main thread
+                runCatching { windowManager.removeView(v) }
             }
             trackedViews.clear()
         }

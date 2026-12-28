@@ -73,6 +73,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private val unsavedSeconds = ConcurrentHashMap<String, Int>()
     private val unsavedDomains = ConcurrentHashMap<String, String>()
     private val persistedUsedCache = ConcurrentHashMap<String, Int>()
+    private val activePassExpiryCache = ConcurrentHashMap<String, Long>()
     private val suppressedUntilMs = ConcurrentHashMap<String, Long>()
     private var lastCacheDateKey: String = ""
     private var lastGateLaunchMs = 0L
@@ -143,35 +144,45 @@ class FocusAccessibilityService : AccessibilityService() {
             app.preferences.update { it.copy(pausedForBankingPkg = null) }
         }
 
-        // Reconcile immediately in case the service restarted while already inside a limited app/browser
-        foregroundPackage = findTopApplicationPackage()
+        // Reconcile foregroundPackage asynchronously on Dispatchers.IO inside refreshRulesCache
+        // (never call win.root / rootInActiveWindow on the Main Thread!).
         refreshRulesCache(refreshBrowsers = false)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+    private var windowsCheckJob: Job? = null
 
-        // Window list changed (e.g., Power Menu, notification shade, or system dialog dismissed):
-        // reconcile foreground app & ensure the countdown overlay returns immediately!
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || !isScreenInteractive) return
+
+        // NEVER call win.root / rootInActiveWindow synchronously on the Main Thread!
+        // On Android, querying our own Activity window's accessibility tree on the Main Thread
+        // causes a guaranteed ANR deadlock ("FocusGate isn't responding").
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (!isScreenInteractive) return
-            val topApp = findTopApplicationPackage() ?: return
-            if (topApp != foregroundPackage && !isTransientOverlayPackage(topApp, "")) {
-                flushAllUnsavedUsage()
-                foregroundPackage = topApp
-                if (topApp !in getAllBrowserPackages()) {
-                    activeBrowserDomain = null
-                    activeBrowserPackage = null
-                }
-            }
-            if (shouldRunTicker()) {
-                ensureTickerIfNeeded()
-                refreshTimerOverlayNow()
-            } else if (topApp == packageName || isHomeLauncher(topApp)) {
+            if (ServiceStateHolder.isOwnActivityVisible) {
                 hideIndicators()
-                ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
-                if (!ServiceStateHolder.previewOverlayActive.value) {
-                    stopTicker()
+                return
+            }
+            if (windowsCheckJob?.isActive == true) return
+            windowsCheckJob = serviceScope.launch {
+                delay(180L)
+                if (ServiceStateHolder.isOwnActivityVisible || !isScreenInteractive) return@launch
+                val topApp = findTopApplicationPackage() ?: return@launch
+                if (topApp != foregroundPackage && !isTransientOverlayPackage(topApp, "")) {
+                    flushAllUnsavedUsage()
+                    foregroundPackage = topApp
+                    if (topApp !in getAllBrowserPackages()) {
+                        activeBrowserDomain = null
+                        activeBrowserPackage = null
+                    }
+                }
+                if (topApp == packageName || isHomeLauncher(topApp)) {
+                    hideIndicators()
+                    ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
+                    if (!ServiceStateHolder.previewOverlayActive.value) {
+                        stopTicker()
+                    }
+                } else if (shouldRunTicker()) {
+                    ensureTickerIfNeeded()
                 }
             }
             return
@@ -181,23 +192,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString().orEmpty()
 
-        // Ignore transient system UI, power menus, keyboards, toasts, and our own overlay pill windows!
+        // Ignore transient system UI, power menus, keyboards, toasts, and our own overlay windows!
         if (isTransientOverlayPackage(pkg, cls)) {
             return
         }
-        // Only treat our own package as foreground if an actual FocusGate Activity opened
-        // (never our own TYPE_ACCESSIBILITY_OVERLAY TextView!).
-        if (pkg == packageName &&
-            !cls.contains("MainActivity") &&
-            !cls.contains("GatekeeperActivity")
-        ) {
-            return
-        }
-
-        // Cross-check with the real topmost TYPE_APPLICATION window so background popups/overlays
-        // cannot hijack foreground tracking while the current app is still active on screen.
-        val topAppPkg = findTopApplicationPackage()
-        if (topAppPkg != null && topAppPkg != pkg && topAppPkg == foregroundPackage && pkg != packageName) {
+        if (pkg == packageName) {
+            if (cls.contains("MainActivity") || cls.contains("GatekeeperActivity")) {
+                foregroundPackage = pkg
+                hideIndicators()
+                ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
+                if (!ServiceStateHolder.previewOverlayActive.value) {
+                    stopTicker()
+                }
+            }
             return
         }
 
@@ -221,13 +228,28 @@ class FocusAccessibilityService : AccessibilityService() {
                 activeBrowserDomain = null
                 activeBrowserPackage = null
             }
-            if (pkg == packageName || isHomeLauncher(pkg)) {
+            if (isHomeLauncher(pkg)) {
                 hideIndicators()
                 ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
                 if (!ServiceStateHolder.previewOverlayActive.value) {
                     stopTicker()
                 }
                 return
+            }
+
+            // Instant zero-flash shield for already-blocked LIMITED apps (skip if on a valid AI pass!)
+            val instantRule = rulesCache[FocusRule.appId(pkg)]
+            if (instantRule != null && instantRule.status == PolicyStatus.LIMITED) {
+                val nowMs = System.currentTimeMillis()
+                val passExpiry = activePassExpiryCache[instantRule.id] ?: 0L
+                val cachedUsed = (persistedUsedCache[instantRule.id] ?: 0) + (unsavedSeconds[instantRule.id] ?: 0)
+                if (passExpiry <= nowMs && cachedUsed >= instantRule.dailyLimitSeconds) {
+                    showSolidBlockShield(
+                        rule = instantRule,
+                        isBrowserSite = false,
+                        browserPackage = null
+                    )
+                }
             }
             ensureTickerIfNeeded()
         }
@@ -271,6 +293,23 @@ class FocusAccessibilityService : AccessibilityService() {
             if (refreshBrowsers) {
                 browserPackagesCache = UsageDiscoveryManager.detectInstalledBrowsers(this@FocusAccessibilityService) +
                     app.preferences.current.extraBrowserPackages
+            }
+            if (!ServiceStateHolder.isOwnActivityVisible) {
+                val top = findTopApplicationPackage()
+                if (!top.isNullOrBlank()) {
+                    foregroundPackage = top
+                }
+            }
+            // Refresh active pass expiry cache for instant zero-flash app gating
+            for (r in all) {
+                if (r.status == PolicyStatus.LIMITED) {
+                    val pass = app.repository.getValidActivePass(r.id)
+                    if (pass != null) {
+                        activePassExpiryCache[r.id] = pass.expiresAtMs
+                    } else {
+                        activePassExpiryCache.remove(r.id)
+                    }
+                }
             }
             ensureTickerIfNeeded()
         }
@@ -317,7 +356,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
     fun openBrowserTabSwitcher(browserPackage: String?) {
         val targetPkg = browserPackage ?: activeBrowserPackage ?: return
-        lastGateTargetId?.let { suppressTarget(it, 7_000L) }
+        lastGateTargetId?.let { suppressTarget(it, 1_500L) }
 
         val launch = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
@@ -325,10 +364,12 @@ class FocusAccessibilityService : AccessibilityService() {
         if (launch != null) {
             runCatching { startActivity(launch) }
         }
-        mainHandler.postDelayed({
-            val root = runCatching { rootInActiveWindow }.getOrNull()
+        serviceScope.launch {
+            delay(300L)
+            if (ServiceStateHolder.isOwnActivityVisible) return@launch
+            val root = findBrowserWindowRoot(targetPkg)
             BrowserUrlDetector.clickTabSwitcher(root, targetPkg)
-        }, 320L)
+        }
     }
 
     private fun getAllBrowserPackages(): Set<String> {
@@ -422,6 +463,8 @@ class FocusAccessibilityService : AccessibilityService() {
      * masquerade as the active foreground app.
      */
     private fun findTopApplicationPackage(): String? {
+        // NEVER query accessibility windows while FocusGate's own UI is visible
+        if (ServiceStateHolder.isOwnActivityVisible) return packageName
         val winList = runCatching { windows }.getOrNull()
         if (!winList.isNullOrEmpty()) {
             val appWindows = winList.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
@@ -454,6 +497,12 @@ class FocusAccessibilityService : AccessibilityService() {
         if (ServiceStateHolder.previewOverlayActive.value) {
             timerOverlay.showOrUpdate(29 * 60 + 45, false, settings, isPreview = true)
             return 1000L
+        }
+
+        if (ServiceStateHolder.isOwnActivityVisible) {
+            hideIndicators()
+            ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
+            return 0L
         }
 
         if (!isScreenInteractive) {
@@ -523,7 +572,7 @@ class FocusAccessibilityService : AccessibilityService() {
             if (domain == null) {
                 hideIndicators()
                 ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
-                return 1500L
+                return 650L
             }
 
             val siteTargetId = FocusRule.webId(domain)
@@ -556,7 +605,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         currentBrowserDomain = domain
                     )
                 )
-                nextDelayMs = 2000L
+                nextDelayMs = 650L
             }
         } else {
             activeBrowserDomain = null
@@ -633,6 +682,11 @@ class FocusAccessibilityService : AccessibilityService() {
         val remainingDaily = dailyLimitSeconds - totalUsedSeconds
 
         val activePass: ActivePass? = app.repository.getValidActivePass(rule.id)
+        if (activePass != null) {
+            activePassExpiryCache[rule.id] = activePass.expiresAtMs
+        } else {
+            activePassExpiryCache.remove(rule.id)
+        }
         val isOnPass = activePass != null
         val displayRemaining = if (isOnPass) {
             ((activePass!!.expiresAtMs - now) / 1000L).toInt().coerceAtLeast(0)
@@ -681,8 +735,8 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Limit reached & no active pass -> ALWAYS show solid blocking shield immediately!
-        // (Works even on MIUI/HyperOS where background startActivity is silently blocked.)
+        // Limit reached & no active pass -> lock solidly with an opaque full-screen shield!
+        // (No automatic Activity bounce-loop; user taps "Convince AI to Unlock" or leaves cleanly.)
         if (::timerOverlay.isInitialized) {
             timerOverlay.hide()
         }
@@ -710,8 +764,7 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Flush usage on first block trigger
-        val shouldCountAttempt = !(lastGateTargetId == rule.id && now - lastGateLaunchMs < 2_500L)
+        val shouldCountAttempt = !(lastGateTargetId == rule.id && now - lastGateLaunchMs < 3_000L)
         if (shouldCountAttempt) {
             flushAllUnsavedUsage()
             app.repository.incrementBlockedAttempt(rule.id)
@@ -719,60 +772,46 @@ class FocusAccessibilityService : AccessibilityService() {
             lastGateLaunchMs = now
         }
 
-        if (::blockingShield.isInitialized) {
-            blockingShield.show(
-                targetId = rule.id,
-                displayName = rule.displayName,
-                dailyLimitMinutes = rule.dailyLimitMinutes,
-                isBrowserSite = isBrowserSite,
-                onConvinceAi = {
-                    val intent = Intent(this, GatekeeperActivity::class.java).apply {
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        )
-                        putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
-                        putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
-                        putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
-                    }
-                    runCatching { startActivity(intent) }
-                },
-                onSwitchTab = {
-                    suppressTarget(rule.id, 7_000L)
-                    openBrowserTabSwitcher(browserPackage)
-                },
-                onSafePage = {
-                    suppressTarget(rule.id, 6_000L)
-                    BrowserUrlDetector.openSafePageInBrowser(this, browserPackage)
-                },
-                onLeaveApp = {
-                    suppressTarget(rule.id, 2_000L)
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                }
-            )
-        }
+        showSolidBlockShield(rule, isBrowserSite, browserPackage)
+    }
 
-        // Also attempt auto-launching GatekeeperActivity once per 4s on ROMs that allow it
-        if (shouldCountAttempt) {
-            val intent = Intent(this, GatekeeperActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                )
-                putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
-                putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
-                putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
+    private fun showSolidBlockShield(
+        rule: FocusRule,
+        isBrowserSite: Boolean,
+        browserPackage: String?
+    ) {
+        if (!::blockingShield.isInitialized) return
+        blockingShield.show(
+            targetId = rule.id,
+            displayName = rule.displayName,
+            dailyLimitMinutes = rule.dailyLimitMinutes,
+            isBrowserSite = isBrowserSite,
+            onConvinceAi = {
+                val intent = Intent(this, GatekeeperActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                    putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
+                    putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, isBrowserSite)
+                    putExtra(GatekeeperActivity.EXTRA_BROWSER_PACKAGE, browserPackage)
+                }
+                runCatching { startActivity(intent) }
+            },
+            onSwitchTab = {
+                suppressTarget(rule.id, 1_500L)
+                openBrowserTabSwitcher(browserPackage)
+            },
+            onSafePage = {
+                suppressTarget(rule.id, 1_800L)
+                BrowserUrlDetector.openSafePageInBrowser(this, browserPackage)
+            },
+            onLeaveApp = {
+                suppressTarget(rule.id, 800L)
+                performGlobalAction(GLOBAL_ACTION_HOME)
             }
-            val launched = runCatching {
-                startActivity(intent)
-                true
-            }.getOrDefault(false)
-            if (!launched) {
-                GatekeeperNotificationHelper.showLimitReachedAlert(this, rule.id, rule.displayName)
-            }
-        }
+        )
     }
 
     private fun findMatchingWebsiteRuleCached(normalizedDomain: String): FocusRule? {

@@ -26,6 +26,9 @@ object ServiceStateHolder {
     val previewOverlayActive: StateFlow<Boolean> = _previewOverlayActive.asStateFlow()
 
     @Volatile
+    var isOwnActivityVisible: Boolean = false
+
+    @Volatile
     private var activeServiceRef: FocusAccessibilityService? = null
 
     fun attachService(service: FocusAccessibilityService) {

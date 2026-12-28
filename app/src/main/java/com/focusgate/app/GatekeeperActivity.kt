@@ -56,7 +56,7 @@ class GatekeeperActivity : ComponentActivity() {
                 BackHandler {
                     when {
                         requestType.isRuleChange -> finish()
-                        isBrowserSite -> handleSwitchBrowserTab()
+                        isBrowserSite -> handleOpenSafePage()
                         else -> handleGoHome()
                     }
                 }
@@ -82,6 +82,16 @@ class GatekeeperActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ServiceStateHolder.isOwnActivityVisible = true
+    }
+
+    override fun onPause() {
+        ServiceStateHolder.isOwnActivityVisible = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -413,19 +423,20 @@ class GatekeeperActivity : ComponentActivity() {
     }
 
     private fun handleSwitchBrowserTab() {
-        ServiceStateHolder.suppressTargetTemporarily(targetId, 7_000L)
+        // Send user cleanly away from the blocked site with only a brief animation guard
+        // (if they tap back into the blocked tab, the solid shield slams right back down).
+        ServiceStateHolder.suppressTargetTemporarily(targetId, 1_500L)
         ServiceStateHolder.requestOpenBrowserTabSwitcher(browserPackage)
         finish()
     }
 
     private fun handleOpenSafePage() {
-        ServiceStateHolder.suppressTargetTemporarily(targetId, 6_000L)
+        ServiceStateHolder.suppressTargetTemporarily(targetId, 1_800L)
         BrowserUrlDetector.openSafePageInBrowser(this, browserPackage)
         finish()
     }
 
     private fun handleGoHome() {
-        ServiceStateHolder.suppressTargetTemporarily(targetId, 2_000L)
         val home = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK

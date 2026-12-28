@@ -107,9 +107,11 @@ private fun FocusGateRoot(app: FocusGateApp) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                ServiceStateHolder.isOwnActivityVisible = false
                 pinUnlockedThisSession = false
             }
             if (event == Lifecycle.Event.ON_RESUME) {
+                ServiceStateHolder.isOwnActivityVisible = true
                 usageAccessGranted = UsageDiscoveryManager.isUsageAccessGranted(context)
                 a11yGranted = UsageDiscoveryManager.isAccessibilityEnabled(context)
                 overlayGranted = UsageDiscoveryManager.canDrawOverlays(context)

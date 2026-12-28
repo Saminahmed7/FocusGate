@@ -266,7 +266,7 @@ class FocusGuardKeepAliveService : Service() {
             }
         }
 
-        if (pkg == packageName || isHomeLauncher(pkg)) {
+        if (ServiceStateHolder.isOwnActivityVisible || pkg == packageName || isHomeLauncher(pkg)) {
             fallbackOverlay?.hide()
             fallbackShield?.hide()
             ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
@@ -333,7 +333,8 @@ class FocusGuardKeepAliveService : Service() {
             return
         }
 
-        // Limit reached in Bank-Safe Mode -> show solid blocking shield AND attempt GatekeeperActivity!
+        // Limit reached in Bank-Safe Mode -> lock solidly with opaque full-screen shield!
+        // (No automatic Activity bounce-loop; direct user tap opens GatekeeperActivity reliably.)
         fallbackOverlay?.hide()
         val canDraw = UsageDiscoveryManager.canDrawOverlays(this)
         if (canDraw) {
@@ -361,28 +362,14 @@ class FocusGuardKeepAliveService : Service() {
                 }
             )
         }
-        if (lastGateTargetId == rule.id && now - lastGateLaunchMs < 2_500L) return
+        if (lastGateTargetId == rule.id && now - lastGateLaunchMs < 3_000L) return
 
         flushUnsavedNow()
         app.repository.incrementBlockedAttempt(rule.id)
         lastGateTargetId = rule.id
         lastGateLaunchMs = now
 
-        val intent = Intent(this, GatekeeperActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
-            putExtra(GatekeeperActivity.EXTRA_TARGET_ID, rule.id)
-            putExtra(GatekeeperActivity.EXTRA_IS_BROWSER_SITE, false)
-        }
-        val launched = runCatching {
-            startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (!launched || !canDraw) {
+        if (!canDraw) {
             GatekeeperNotificationHelper.showLimitReachedAlert(
                 context = this,
                 targetId = rule.id,
