@@ -69,6 +69,8 @@ class FocusGuardKeepAliveService : Service() {
     private var lastGateLaunchMs = 0L
     private var leftBankAppSinceMs = 0L
     private var resumeNotifPosted = false
+    private var a11yDisconnectedSinceMs = 0L
+    private var lastAutoRebindAttemptMs = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -169,15 +171,16 @@ class FocusGuardKeepAliveService : Service() {
         monitorJob = serviceScope.launch {
             var lastTickMs = System.currentTimeMillis()
             while (isActive) {
-                // When Accessibility Guard is ON, sleep with near-zero CPU (no double counting!)
-                if (ServiceStateHolder.isAccessibilityRunning.value ||
-                    UsageDiscoveryManager.isAccessibilityEnabled(this@FocusGuardKeepAliveService)
-                ) {
+                // Only sleep when Accessibility Guard is ACTUALLY connected and running!
+                // (On Xiaomi HyperOS/MIUI, OneKeyClean can kill the process while leaving the
+                // Settings toggle "true", so checking isAccessibilityEnabled() alone leaves both guards dead.)
+                if (ServiceStateHolder.isAccessibilityRunning.value) {
                     flushUnsavedNow()
                     fallbackOverlay?.hide()
                     fallbackShield?.hide()
                     currentFallbackPkg = null
                     leftBankAppSinceMs = 0L
+                    a11yDisconnectedSinceMs = 0L
                     if (resumeNotifPosted) {
                         resumeNotifPosted = false
                         GatekeeperNotificationHelper.clearResumeGuardNotification(this@FocusGuardKeepAliveService)
@@ -185,6 +188,30 @@ class FocusGuardKeepAliveService : Service() {
                     delay(3000L)
                     lastTickMs = System.currentTimeMillis()
                     continue
+                }
+
+                // Auto-rebind if Android Settings says Accessibility is ON, but the service died
+                // (e.g., HyperOS OneKeyClean killed it) and WRITE_SECURE_SETTINGS is available.
+                val a11ySettingOn = UsageDiscoveryManager.isAccessibilityEnabled(this@FocusGuardKeepAliveService)
+                val nowCheck = System.currentTimeMillis()
+                if (a11ySettingOn && app.preferences.current.pausedForBankingPkg.isNullOrBlank()) {
+                    if (a11yDisconnectedSinceMs == 0L) {
+                        a11yDisconnectedSinceMs = nowCheck
+                    } else if (nowCheck - a11yDisconnectedSinceMs >= 5_000L &&
+                        nowCheck - lastAutoRebindAttemptMs >= 30_000L &&
+                        UsageDiscoveryManager.hasWriteSecureSettings(this@FocusGuardKeepAliveService)
+                    ) {
+                        lastAutoRebindAttemptMs = nowCheck
+                        DiagnosticsLogger.logWarn("A11Y_AUTO_REBIND", "Accessibility setting ON but service disconnected (likely OneKeyClean) — rebinding", context = this@FocusGuardKeepAliveService)
+                        UsageDiscoveryManager.setOwnAccessibilityEnabled(this@FocusGuardKeepAliveService, false)
+                        delay(350L)
+                        UsageDiscoveryManager.setOwnAccessibilityEnabled(this@FocusGuardKeepAliveService, true)
+                        delay(1500L)
+                        lastTickMs = System.currentTimeMillis()
+                        continue
+                    }
+                } else {
+                    a11yDisconnectedSinceMs = 0L
                 }
 
                 // Bank-Safe Mode requires Usage Access

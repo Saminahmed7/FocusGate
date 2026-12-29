@@ -69,6 +69,7 @@ fun DashboardScreen(
     logs: List<GateLogEntry>,
     usageAccessGranted: Boolean,
     a11yGranted: Boolean,
+    a11yRunning: Boolean,
     overlayGranted: Boolean,
     todayKey: String,
     onNavigateToReview: () -> Unit,
@@ -121,14 +122,16 @@ fun DashboardScreen(
                     Text("FocusGate", style = MaterialTheme.typography.headlineLarge, color = FocusColors.TextPrimary)
                     Text(
                         text = when {
-                            a11yGranted && usageAccessGranted -> "Full Guard active · apps + sites + clock timer"
+                            a11yGranted && a11yRunning && usageAccessGranted -> "Full Guard active · apps + sites + clock timer"
+                            a11yGranted && !a11yRunning -> "Guard disconnected (system cleaner) · reconnecting"
                             usageAccessGranted && overlayGranted -> "Bank-Safe Mode · banking works, app limits active"
                             usageAccessGranted -> "Bank-Safe Mode · grant Display over apps to block"
                             else -> "Setup needed to protect you"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = when {
-                            a11yGranted && usageAccessGranted -> FocusColors.Emerald
+                            a11yGranted && a11yRunning && usageAccessGranted -> FocusColors.Emerald
+                            a11yGranted && !a11yRunning -> FocusColors.Amber
                             usageAccessGranted && overlayGranted -> FocusColors.Sky
                             else -> FocusColors.Amber
                         }
@@ -150,9 +153,10 @@ fun DashboardScreen(
             }
         }
 
-        // Permission / Bank-Safe Mode banner
-        if (!a11yGranted || !usageAccessGranted) {
+        // Permission / Disconnect / Bank-Safe Mode banner
+        if (!a11yGranted || !a11yRunning || !usageAccessGranted) {
             item {
+                val isDisconnectedByOs = a11yGranted && !a11yRunning
                 val isBankMode = !a11yGranted && usageAccessGranted
                 val accent = if (isBankMode) FocusColors.Sky else FocusColors.Amber
                 Surface(
@@ -165,6 +169,7 @@ fun DashboardScreen(
                         Text(
                             text = when {
                                 !usageAccessGranted -> "Usage Access is off"
+                                isDisconnectedByOs -> "Guard killed by system cleaner"
                                 isBankMode -> "Bank-Safe Mode active (Accessibility off)"
                                 else -> "Accessibility Guard is off"
                             },
@@ -175,6 +180,7 @@ fun DashboardScreen(
                         Text(
                             text = when {
                                 !usageAccessGranted -> "Turn it on so FocusGate can discover and limit your apps."
+                                isDisconnectedByOs -> "HyperOS/MIUI (OneKeyClean) disconnected FocusGate even though Accessibility shows On. Lock FocusGate in Recents and enable Autostart, or tap Reconnect below."
                                 !overlayGranted -> "Banking apps work normally now. Grant 'Display over other apps' so FocusGate can still kick you out of time-limited apps without Accessibility!"
                                 else -> "Banking apps work normally, and all time-limited apps (Messenger, Discord, etc.) are still enforced via UsageStats. Re-enable Accessibility anytime for per-site browser blocking."
                             },

@@ -22,6 +22,7 @@ import com.focusgate.app.data.model.TargetType
 import com.focusgate.app.data.usage.DomainNormalizer
 import com.focusgate.app.data.usage.UsageDiscoveryManager
 import com.focusgate.app.diag.DiagnosticsLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +71,8 @@ class FocusAccessibilityService : AccessibilityService() {
     private var activeBrowserDomain: String? = null
     @Volatile
     private var activeBrowserPackage: String? = null
+    @Volatile
+    private var hasVisibleLimitedSecondaryWindow: Boolean = false
 
     private val unsavedSeconds = ConcurrentHashMap<String, Int>()
     private val unsavedDomains = ConcurrentHashMap<String, String>()
@@ -168,8 +171,10 @@ class FocusAccessibilityService : AccessibilityService() {
             windowsCheckJob = serviceScope.launch {
                 delay(180L)
                 if (ServiceStateHolder.isOwnActivityVisible || !isScreenInteractive) return@launch
-                val topApp = findTopApplicationPackage() ?: return@launch
-                if (topApp != foregroundPackage && !isTransientOverlayPackage(topApp, "")) {
+                val topApp = findTopApplicationPackage()
+                val secondaryLimited = findVisibleLimitedSecondaryApps(topApp)
+                hasVisibleLimitedSecondaryWindow = secondaryLimited.isNotEmpty()
+                if (topApp != null && topApp != foregroundPackage && !isTransientOverlayPackage(topApp, "")) {
                     flushAllUnsavedUsage()
                     foregroundPackage = topApp
                     if (topApp !in getAllBrowserPackages()) {
@@ -177,7 +182,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         activeBrowserPackage = null
                     }
                 }
-                if (topApp == packageName || isHomeLauncher(topApp)) {
+                if ((topApp == packageName || (topApp != null && isHomeLauncher(topApp))) && secondaryLimited.isEmpty()) {
                     hideIndicators()
                     ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
                     if (!ServiceStateHolder.previewOverlayActive.value) {
@@ -232,12 +237,14 @@ class FocusAccessibilityService : AccessibilityService() {
                 activeBrowserPackage = null
             }
             if (isHomeLauncher(pkg)) {
-                hideIndicators()
-                ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
-                if (!ServiceStateHolder.previewOverlayActive.value) {
-                    stopTicker()
+                if (!hasVisibleLimitedSecondaryWindow) {
+                    hideIndicators()
+                    ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
+                    if (!ServiceStateHolder.previewOverlayActive.value) {
+                        stopTicker()
+                    }
+                    return
                 }
-                return
             }
 
             // Instant zero-flash shield for already-blocked LIMITED apps (skip if on a valid AI pass!)
@@ -385,6 +392,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun shouldRunTicker(): Boolean {
         if (ServiceStateHolder.previewOverlayActive.value) return true
         if (!isScreenInteractive) return false
+        if (hasVisibleLimitedSecondaryWindow) return true
         val pkg = foregroundPackage ?: return false
         if (pkg == packageName || isHomeLauncher(pkg)) {
             return false
@@ -410,9 +418,14 @@ class FocusAccessibilityService : AccessibilityService() {
                 val elapsedSec = ((now - lastTickTimeMs) / 1000L).toInt().coerceIn(1, 5)
                 lastTickTimeMs = now
 
-                val nextDelayMs = runCatching { processTick(elapsedSec, now) }.onFailure { err ->
+                val nextDelayMs = try {
+                    processTick(elapsedSec, now)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
                     DiagnosticsLogger.logError("A11Y_TICK_FAIL", "${err.javaClass.simpleName}: ${err.message}", context = this@FocusAccessibilityService)
-                }.getOrDefault(1000L)
+                    1000L
+                }
                 if (nextDelayMs <= 0L) {
                     break
                 }
@@ -496,6 +509,30 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Finds LIMITED apps currently visible in Picture-in-Picture (e.g., minimized YouTube Premium)
+     * or secondary floating / split-screen windows, excluding the primary foreground app so we
+     * never double-count.
+     */
+    private fun findVisibleLimitedSecondaryApps(excludePkg: String?): List<FocusRule> {
+        if (ServiceStateHolder.isOwnActivityVisible) return emptyList()
+        val winList = runCatching { windows }.getOrNull() ?: return emptyList()
+        val found = LinkedHashMap<String, FocusRule>()
+        val bounds = android.graphics.Rect()
+        for (win in winList) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            win.getBoundsInScreen(bounds)
+            if (bounds.isEmpty && !win.isInPictureInPictureMode) continue
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull() ?: continue
+            if (pkg == excludePkg || pkg == packageName || isHomeLauncher(pkg) || isTransientOverlayPackage(pkg, "")) continue
+            val rule = rulesCache[FocusRule.appId(pkg)]
+            if (rule != null && rule.status == PolicyStatus.LIMITED) {
+                found[rule.id] = rule
+            }
+        }
+        return found.values.toList()
+    }
+
+    /**
      * Returns next sleep duration in ms, or 0L to put the service completely to sleep.
      */
     private suspend fun processTick(elapsedSec: Int, now: Long): Long {
@@ -542,7 +579,42 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         val currentPkg = foregroundPackage ?: return 0L
+        val secondaryLimitedRules = findVisibleLimitedSecondaryApps(excludePkg = currentPkg)
+        hasVisibleLimitedSecondaryWindow = secondaryLimitedRules.isNotEmpty()
+
+        // Always accumulate active time for minimized PiP / floating / split-screen LIMITED apps!
+        var secondaryBlockedRule: FocusRule? = null
+        var secondaryTimerCandidate: FocusRule? = null
+        for (secRule in secondaryLimitedRules) {
+            unsavedSeconds.merge(secRule.id, elapsedSec, Int::plus)
+            val usedSec = getPersistedUsedCached(secRule.id) + (unsavedSeconds[secRule.id] ?: 0)
+            val pass = app.repository.getValidActivePass(secRule.id)
+            if (pass != null) {
+                activePassExpiryCache[secRule.id] = pass.expiresAtMs
+            } else {
+                activePassExpiryCache.remove(secRule.id)
+            }
+            if (pass == null && usedSec >= secRule.dailyLimitSeconds) {
+                secondaryBlockedRule = secRule
+            } else if (secondaryTimerCandidate == null) {
+                secondaryTimerCandidate = secRule
+            }
+        }
+
         if (currentPkg == packageName || isHomeLauncher(currentPkg)) {
+            if (secondaryBlockedRule != null) {
+                showSolidBlockShield(secondaryBlockedRule, isBrowserSite = false, browserPackage = null)
+                return 1000L
+            }
+            if (secondaryTimerCandidate != null) {
+                handleLimitedTarget(
+                    rule = secondaryTimerCandidate,
+                    isBrowserSite = false,
+                    browserPackage = null,
+                    now = now
+                )
+                return 1000L
+            }
             flushAllUnsavedUsage()
             hideIndicators()
             ServiceStateHolder.updateActiveSession(ActiveSessionStatus())
@@ -551,6 +623,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
         val isBrowser = currentPkg in getAllBrowserPackages()
         var nextDelayMs = 1000L
+        var primaryHandledLimited = false
 
         if (isBrowser) {
             val root = findBrowserWindowRoot(currentPkg)
@@ -594,6 +667,7 @@ class FocusAccessibilityService : AccessibilityService() {
             }
 
             if (matchedRule != null && matchedRule.status == PolicyStatus.LIMITED) {
+                primaryHandledLimited = true
                 handleLimitedTarget(
                     rule = matchedRule,
                     isBrowserSite = true,
@@ -602,24 +676,52 @@ class FocusAccessibilityService : AccessibilityService() {
                 )
                 nextDelayMs = 1000L
             } else {
-                hideIndicators()
-                ServiceStateHolder.updateActiveSession(
-                    ActiveSessionStatus(
-                        targetId = effectiveTargetId,
-                        displayName = matchedRule?.displayName ?: DomainNormalizer.prettyName(domain),
-                        isBrowserSite = true,
-                        isLimited = false,
-                        currentBrowserDomain = domain
+                if (secondaryBlockedRule != null) {
+                    showSolidBlockShield(secondaryBlockedRule, isBrowserSite = false, browserPackage = null)
+                    nextDelayMs = 650L
+                } else if (secondaryTimerCandidate != null) {
+                    handleLimitedTarget(
+                        rule = secondaryTimerCandidate,
+                        isBrowserSite = false,
+                        browserPackage = null,
+                        now = now
                     )
-                )
-                nextDelayMs = 650L
+                    nextDelayMs = 650L
+                } else {
+                    hideIndicators()
+                    ServiceStateHolder.updateActiveSession(
+                        ActiveSessionStatus(
+                            targetId = effectiveTargetId,
+                            displayName = matchedRule?.displayName ?: DomainNormalizer.prettyName(domain),
+                            isBrowserSite = true,
+                            isLimited = false,
+                            currentBrowserDomain = domain
+                        )
+                    )
+                    nextDelayMs = 650L
+                }
             }
         } else {
             activeBrowserDomain = null
             val appTargetId = FocusRule.appId(currentPkg)
             val rule = rulesCache[appTargetId]
             if (rule == null || rule.status != PolicyStatus.LIMITED) {
-                // Essential or unreviewed non-browser app -> go completely idle (0% CPU)!
+                // If a minimized PiP / floating LIMITED app (e.g., YouTube Premium PiP) is visible,
+                // keep tracking and showing its timer/block shield right over this essential app!
+                if (secondaryBlockedRule != null) {
+                    showSolidBlockShield(secondaryBlockedRule, isBrowserSite = false, browserPackage = null)
+                    return 1000L
+                }
+                if (secondaryTimerCandidate != null) {
+                    handleLimitedTarget(
+                        rule = secondaryTimerCandidate,
+                        isBrowserSite = false,
+                        browserPackage = null,
+                        now = now
+                    )
+                    return 1000L
+                }
+                // Essential or unreviewed non-browser app with no PiP -> go completely idle (0% CPU)!
                 hideIndicators()
                 ServiceStateHolder.updateActiveSession(
                     ActiveSessionStatus(
@@ -632,6 +734,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 return 0L
             }
 
+            primaryHandledLimited = true
             unsavedSeconds.merge(rule.id, elapsedSec, Int::plus)
             handleLimitedTarget(
                 rule = rule,
@@ -640,6 +743,10 @@ class FocusAccessibilityService : AccessibilityService() {
                 now = now
             )
             nextDelayMs = 1000L
+        }
+
+        if (primaryHandledLimited && secondaryBlockedRule != null) {
+            showSolidBlockShield(secondaryBlockedRule, isBrowserSite = false, browserPackage = null)
         }
 
         // Flush SQLite every 10s while actively inside a limited target so Dashboard stays accurate

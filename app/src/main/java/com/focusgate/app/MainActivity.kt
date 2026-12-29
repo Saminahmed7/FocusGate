@@ -86,6 +86,7 @@ private fun FocusGateRoot(app: FocusGateApp) {
 
     var usageAccessGranted by remember { mutableStateOf(UsageDiscoveryManager.isUsageAccessGranted(context)) }
     var a11yGranted by remember { mutableStateOf(UsageDiscoveryManager.isAccessibilityEnabled(context)) }
+    val a11yRunning by ServiceStateHolder.isAccessibilityRunning.collectAsState()
     var overlayGranted by remember { mutableStateOf(UsageDiscoveryManager.canDrawOverlays(context)) }
     var showOnboarding by remember(settings.onboardingComplete) { mutableStateOf(!settings.onboardingComplete) }
 
@@ -117,6 +118,18 @@ private fun FocusGateRoot(app: FocusGateApp) {
                 overlayGranted = UsageDiscoveryManager.canDrawOverlays(context)
                 if (a11yGranted || usageAccessGranted) {
                     FocusGuardKeepAliveService.startIfEnabled(context)
+                }
+                // Self-heal if HyperOS OneKeyClean killed the service while the Settings toggle stayed ON
+                if (a11yGranted &&
+                    !ServiceStateHolder.isAccessibilityRunning.value &&
+                    settings.pausedForBankingPkg.isNullOrBlank() &&
+                    UsageDiscoveryManager.hasWriteSecureSettings(context)
+                ) {
+                    scope.launch {
+                        UsageDiscoveryManager.setOwnAccessibilityEnabled(context, false)
+                        kotlinx.coroutines.delay(350L)
+                        UsageDiscoveryManager.setOwnAccessibilityEnabled(context, true)
+                    }
                 }
                 scope.launch {
                     app.repository.ensureDayRollover()
@@ -191,6 +204,7 @@ private fun FocusGateRoot(app: FocusGateApp) {
                         logs = logs,
                         usageAccessGranted = usageAccessGranted,
                         a11yGranted = a11yGranted,
+                        a11yRunning = a11yRunning,
                         overlayGranted = overlayGranted,
                         todayKey = app.repository.todayKey(),
                         onNavigateToReview = {

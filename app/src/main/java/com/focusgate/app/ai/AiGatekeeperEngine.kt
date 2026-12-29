@@ -69,13 +69,36 @@ class AiGatekeeperEngine(
                             history = history
                         )
                     } catch (e: Exception) {
-                        val hint = e.message?.take(120) ?: "network error"
-                        DiagnosticsLogger.logWarn("AI_GEMINI_FAIL", "Gemini call failed ($hint) — using offline coach")
-                        evaluateLocally(
-                            context,
-                            history,
-                            "Gemini unavailable ($hint) — switched to offline coach."
-                        )
+                        val msg = e.message.orEmpty()
+                        val isOverloaded = msg.contains("HTTP 503") || msg.contains("HTTP 429")
+                        val fallbackModel = if (settings.geminiModel.contains("3.5-flash-lite")) "gemini-3.8-flash" else "gemini-3.5-flash-lite"
+                        if (isOverloaded) {
+                            try {
+                                kotlinx.coroutines.delay(900L)
+                                callGeminiInteractions(
+                                    apiKey = settings.geminiApiKey,
+                                    model = fallbackModel,
+                                    context = context,
+                                    history = history
+                                )
+                            } catch (retryErr: Exception) {
+                                val hint = retryErr.message?.take(120) ?: msg.take(120)
+                                DiagnosticsLogger.logWarn("AI_GEMINI_FAIL", "Gemini call + fallback failed ($hint) — using offline coach")
+                                evaluateLocally(
+                                    context,
+                                    history,
+                                    "Gemini unavailable ($hint) — switched to offline coach."
+                                )
+                            }
+                        } else {
+                            val hint = msg.take(120).ifBlank { "network error" }
+                            DiagnosticsLogger.logWarn("AI_GEMINI_FAIL", "Gemini call failed ($hint) — using offline coach")
+                            evaluateLocally(
+                                context,
+                                history,
+                                "Gemini unavailable ($hint) — switched to offline coach."
+                            )
+                        }
                     }
                 }
             }
